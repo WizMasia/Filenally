@@ -62,14 +62,19 @@ async function installMockFileSystem(page) {
       async createWritable() {
         if (this.failWrite) throw new DOMException('Injected write failure', 'NotAllowedError');
         let nextContent = this.content;
+        let written = false;
         return {
           write: async (value) => {
             if (shouldFail('write', this.name)) throw new DOMException('Injected write failure', 'NotAllowedError');
+            this.writeCallCount = (this.writeCallCount || 0) + 1;
             if (this.writeDelay) await new Promise((resolve) => setTimeout(resolve, this.writeDelay));
-            if (value instanceof Blob) nextContent = await value.text();
-            else if (typeof value === 'string') nextContent = value;
-            else if (value && typeof value.data !== 'undefined') nextContent = String(value.data);
-            else nextContent = String(value ?? '');
+            let chunk;
+            if (value instanceof Blob) chunk = await value.text();
+            else if (typeof value === 'string') chunk = value;
+            else if (value && typeof value.data !== 'undefined') chunk = String(value.data);
+            else chunk = String(value ?? '');
+            nextContent = written ? nextContent + chunk : chunk;
+            written = true;
           },
           close: async () => {
             if (shouldFail('close', this.name)) throw new DOMException('Injected close failure', 'NotAllowedError');
@@ -77,7 +82,9 @@ async function installMockFileSystem(page) {
             this.lastModified = ++clock;
             await window.__mockAfterClose?.(this);
           },
-          abort: async () => {},
+          abort: async () => {
+            this.abortCount = (this.abortCount || 0) + 1;
+          },
         };
       }
 
@@ -95,11 +102,15 @@ async function installMockFileSystem(page) {
         this.requestPermissionResult = options.requestPermissionResult || 'granted';
         this.queryPermissionError = options.queryPermissionError || '';
         this.requestPermissionError = options.requestPermissionError || '';
+        this.scanDelay = Number(options.scanDelay ?? 0);
       }
 
       async *values() {
         if (shouldFail('values', this.name)) throw new DOMException('Injected missing directory', 'NotFoundError');
-        yield* this.entries.values();
+        for (const entry of this.entries.values()) {
+          if (this.scanDelay) await new Promise((resolve) => setTimeout(resolve, this.scanDelay));
+          yield entry;
+        }
       }
 
       async getDirectoryHandle(name, options = {}) {
@@ -206,6 +217,7 @@ async function installMockFileSystem(page) {
         requestPermissionResult: options.sourceRequestPermissionResult || 'granted',
         queryPermissionError: options.sourceQueryPermissionError || '',
         requestPermissionError: options.sourceRequestPermissionError || '',
+        scanDelay: options.sourceScanDelay || 0,
       });
       let target;
       if (options.sameEntry) target = source;

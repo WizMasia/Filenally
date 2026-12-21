@@ -453,7 +453,7 @@
             <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-sync"></use></svg></span>
             <div class="brand-copy">
                 <h1>File-nally</h1>
-                <div class="version">Beta v0.15.3</div>
+                <div class="version">Beta v0.15.4</div>
             </div>
         </div>
         <div class="header-actions">
@@ -759,7 +759,7 @@
 (() => {
     'use strict';
 
-    const DEBUG_VERSION = '0.15.3';
+    const DEBUG_VERSION = '0.15.4';
     const STORAGE_KEY = 'smart_sync_state';
     const SHOW_CHANGED_ONLY_KEY = 'file_nally_show_changed_only';
     const STATE_VERSION = 2;
@@ -772,6 +772,9 @@
     const MAX_GLOBAL_HISTORY = 100;
     const RUN_LOG_PAGE_SIZE = 100;
     const CONTENT_CHUNK_BYTES = 4 * 1024 * 1024;
+    const YIELD_INTERVAL_MS = 32;
+    const CHECKPOINT_SAVE_INTERVAL_ACTIONS = 25;
+    const CHECKPOINT_SAVE_INTERVAL_MS = 1000;
     const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
     const RESERVED_EXCLUDES = ['.trash', '.filenally'];
     const DEFAULT_EXCLUDES = ['node_modules', '.git', 'dist', 'temp', ...RESERVED_EXCLUDES];
@@ -807,10 +810,16 @@
             filenameWindows: 'Windows 이름 제약 확인: {name} — {reasons}',
             filenameRestricted: '제한 문자', filenameTrailing: '끝 공백·점', filenameReserved: '예약 장치 이름',
             filenamePathLength: '상대 경로만 {count} UTF-16 단위입니다. 일부 Windows API의 전체 경로 제한에 닿을 가능성이 있습니다.',
+            filenameLongUtf8: 'UTF-8 바이트 길이가 긴 이름 후보: {name} ({bytes} UTF-8 바이트). 240바이트 이상은 macOS/Linux(255바이트 제한)나 브라우저 임시 파일(.crswap) 생성 시 오류가 날 수 있습니다.',
+            filenameStoredPathLength: '보관 경로({storedPath})의 상대 길이가 {count} UTF-16 단위입니다. 버전 보관(.filenally/versions)이나 휴지통(.trash) 접두부가 전체 경로 제한에 닿을 수 있습니다.',
             filenameAbsoluteUnknown: '선택 폴더 위의 절대 경로는 알 수 없습니다. 표시한 길이만으로 전체 경로 제한 여부를 판정할 수 없습니다.',
             filenameShortPath: '원본을 보존하고 같은 이름의 복사본을 더 짧은 상위 경로에 두어 비교해 보세요.',
             filenameRenameAdvice: '필요하면 복사본의 이름을 탐색기에서 짧고 유효한 이름으로 변경한 뒤 폴더를 다시 선택하고 비교하세요. 디코딩 미리보기는 유효한 파일명 제안이 아닙니다.',
             downloadDiagnostic: '진단 JSON 다운로드',
+            stageScan: '폴더 검사 중', stageCompareBytes: '파일 내용 비교 중', stageRenameCheck: '이름 변경 후보 확인 중', stageVersionCapture: '버전 보관 중', stageCopy: '파일 복사 중', stageTrash: '휴지통 이동 중', stageRename: '이름 변경 중', stageFinalizing: '저장 마무리 중', stageSyncVerify: '동기화 결과 확인 중', scanProgress: '폴더 검사 중 · {count}개 확인',
+            elapsedSuffix: '({seconds}초 경과)',
+            stallWarning: '[지연 감지] {stage} ({operation}) 작업이 {seconds}초 이상 응답 대기 중입니다: {path}. 대용량 파일 저장 마무리, 백신 검사, 클라우드 동기화 또는 파일명·경로 길이 제한으로 지연될 수 있습니다.',
+            stallStatus: '작업이 {seconds}초 이상 응답 대기 중입니다 ({path}). 실시간 로그와 진단 JSON을 확인하세요.',
             comparing: '폴더를 검사하고 변경 계획을 계산하는 중입니다.', compareStopping: '현재 파일 비교를 마친 뒤 중지합니다.', compareStopped: '파일 비교가 중지되었습니다.', compareDone: '비교 완료 · 실행할 작업 {count}건', compareNone: '비교 완료 · 실행할 변경사항이 없습니다.', compareFailed: '비교 중 오류가 발생했습니다: {message}',
             syncing: '동기화 실행 중 · {current}/{total}', syncDone: '동기화 완료 · {count}건 처리', syncAborted: '동기화가 안전하게 중단되었습니다. {count}건 처리됨', syncFailed: '동기화 중 오류가 발생했습니다: {message}', aborting: '현재 파일 작업을 마친 뒤 중단합니다.',
             importDone: 'JSON 데이터를 복원했습니다.', importFailed: 'JSON을 복원하지 못했습니다: {message}', exportDone: 'JSON 백업을 생성했습니다.', defaultDone: '기본 JSON을 생성했습니다.', historyCleared: '동기화 이력을 초기화했습니다.', confirmClear: '현재 프로필과 전체 동기화 이력을 초기화할까요?',
@@ -845,10 +854,16 @@
             filenameWindows: 'Check Windows name restrictions: {name} — {reasons}',
             filenameRestricted: 'restricted character', filenameTrailing: 'trailing space or dot', filenameReserved: 'reserved device name',
             filenamePathLength: 'The relative path alone is {count} UTF-16 units. It may reach a full-path limit in some Windows APIs.',
+            filenameLongUtf8: 'Long UTF-8 byte-length name candidate: {name} ({bytes} UTF-8 bytes). Names at or above 240 UTF-8 bytes may hit 255-byte filesystem limits or browser temporary swap (.crswap) limits.',
+            filenameStoredPathLength: 'The internal backup path ({storedPath}) is {count} UTF-16 units long. Version (.filenally/versions) or trash (.trash) prefixes may reach full-path limits.',
             filenameAbsoluteUnknown: 'The absolute path above the selected folder is unknown. The displayed length cannot determine the full-path limit.',
             filenameShortPath: 'Preserve the original and compare a copy with the same name under a shorter parent path.',
             filenameRenameAdvice: 'If needed, give a copy a short valid name in File Explorer, then reselect the folders and compare again. The decoded preview is not a valid-filename suggestion.',
             downloadDiagnostic: 'Download diagnostic JSON',
+            stageScan: 'Scanning folders', stageCompareBytes: 'Comparing file bytes', stageRenameCheck: 'Checking rename candidates', stageVersionCapture: 'Saving version backup', stageCopy: 'Copying file', stageTrash: 'Moving to trash', stageRename: 'Renaming file', stageFinalizing: 'Finalizing file write', stageSyncVerify: 'Verifying sync results', scanProgress: 'Scanning folders · {count} checked',
+            elapsedSuffix: '({seconds}s elapsed)',
+            stallWarning: '[Slow operation] {stage} ({operation}) has been waiting for {seconds}s: {path}. Large file finalization, antivirus scanning, cloud sync, or filename/path limits may be delaying the browser.',
+            stallStatus: 'Operation has been waiting for {seconds}s ({path}). Check the live log or download diagnostic JSON.',
             sourceTitle: 'Source folder', targetTitle: 'Target folder', showChangedOnly: 'Show changed items only', pathHead: 'Item and path', sizeHead: 'Size', dateHead: 'Modified', stateHead: 'Status', logTitle: 'Live log', idle: 'Idle', historyTitle: 'Synchronization history', clearHistory: 'Clear history', timeHead: 'Run time', directionHead: 'Direction', processedHead: 'Processed',
             disclaimer: 'Back up important data before synchronization. Browser or operating-system permissions and unexpected interruption can still cause data loss.',
             emptyFiles: 'No items to display.', emptyChangedFiles: 'No changed items to display.', emptyHistory: 'No synchronization history recorded.', selected: '{name} selected', pairReady: 'Folder pair verified. You can compare changes now.', sameFolder: 'The same folder cannot be both source and target.', nestedFolder: 'One selected folder is inside the other. Nested pairs are not supported.', pickCancelled: 'Folder selection was cancelled.', pickFailed: 'Could not select the folder: {message}',
@@ -917,12 +932,84 @@
         check();
         return handle;
     };
+    const utf8Encoder = new TextEncoder();
+    const utf8Length = (value) => utf8Encoder.encode(value).length;
+    const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const boundedFilename = (stem, suffix, ext, maxUnits = 240, maxBytes = 240) => {
+        const full = `${stem}${suffix}${ext}`;
+        if (full.length <= maxUnits && utf8Length(full) <= maxBytes) return full;
+        let safeExt = ext;
+        const maxExtUnits = Math.max(0, maxUnits - suffix.length - 16);
+        const maxExtBytes = Math.max(0, maxBytes - utf8Length(suffix) - 16);
+        if (safeExt.length > maxExtUnits || utf8Length(safeExt) > maxExtBytes) {
+            let trimmedExt = '';
+            for (const ch of Array.from(safeExt)) {
+                const candidate = trimmedExt + ch;
+                if (candidate.length > maxExtUnits || utf8Length(candidate) > maxExtBytes) break;
+                trimmedExt = candidate;
+            }
+            safeExt = trimmedExt;
+        }
+        const suffixExtUnits = suffix.length + safeExt.length;
+        const suffixExtBytes = utf8Length(suffix) + utf8Length(safeExt);
+        const budgetUnits = Math.max(0, maxUnits - suffixExtUnits);
+        const budgetBytes = Math.max(0, maxBytes - suffixExtBytes);
+        let prefix = '';
+        for (const ch of Array.from(stem)) {
+            const candidate = prefix + ch;
+            if (candidate.length > budgetUnits || utf8Length(candidate) > budgetBytes) break;
+            prefix = candidate;
+        }
+        prefix = prefix.replace(/[ .]+$/u, '');
+        if (!prefix) {
+            const fallback = 'file';
+            if (fallback.length <= budgetUnits && utf8Length(fallback) <= budgetBytes) prefix = fallback;
+            else {
+                for (const ch of Array.from(fallback)) {
+                    const candidate = prefix + ch;
+                    if (candidate.length > budgetUnits || utf8Length(candidate) > budgetBytes) break;
+                    prefix = candidate;
+                }
+            }
+        }
+        return `${prefix}${suffix}${safeExt}`;
+    };
+    const writeFileData = async (writable, value, { onProgress = () => {}, onStage = () => {} } = {}) => {
+        try {
+            onStage('write');
+            let lastYield = performance.now();
+            if (value instanceof Blob && value.size > CONTENT_CHUNK_BYTES) {
+                for (let offset = 0; offset < value.size; offset += CONTENT_CHUNK_BYTES) {
+                    const end = Math.min(offset + CONTENT_CHUNK_BYTES, value.size);
+                    await writable.write(value.slice(offset, end));
+                    onProgress(end, value.size);
+                    if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
+                        await yieldToMain();
+                        lastYield = performance.now();
+                    }
+                }
+            } else {
+                await writable.write(value);
+                if (value instanceof Blob) onProgress(value.size, value.size);
+            }
+            onStage('close');
+            await writable.close();
+        } catch (error) {
+            try { await writable.abort?.(); } catch { /* Preserve the write failure. */ }
+            throw error;
+        }
+    };
     const comparisonError = (error, context) => {
         if (error?.comparisonContext) return error;
         const wrapped = new Error(safeMessage(error), { cause: error });
         wrapped.name = error?.name || 'Error';
         wrapped.comparisonContext = context;
         wrapped.stack = error?.stack || wrapped.stack;
+        if (error && typeof error === 'object') {
+            for (const key of ['code', 'cleanup', 'backup']) {
+                if (Object.hasOwn(error, key)) wrapped[key] = error[key];
+            }
+        }
         return wrapped;
     };
     const comparisonRead = async (context, read) => {
@@ -935,10 +1022,11 @@
         const codePoint = (char) => `U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
         return {
             ...context, name: error?.name || 'Error', message: safeMessage(error), stack: error?.stack || '',
-            pathUtf16Length: path.length, pathUtf8Bytes: new TextEncoder().encode(path).length,
+            pathUtf16Length: path.length, pathUtf8Bytes: utf8Length(path),
             absolutePathKnown: false,
             // Advisory signals only: the actual absolute path and filesystem limits are unavailable.
             pathLengthWarning: path.length >= 260,
+            storedPathLengthWarning: typeof context.storedPath === 'string' && context.storedPath.length >= 260,
             segments: path ? path.split('/').map(name => {
                 const percentEncoded = /%[0-9a-f]{2}/i.test(name);
                 let decodedPreview = null;
@@ -949,14 +1037,15 @@
                 if (/[<>:"\\|?*\x00-\x1F]/u.test(name)) windowsIssues.push('restricted-character');
                 if (/[ .]$/u.test(name)) windowsIssues.push('trailing-dot-space');
                 if (/^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu.test(name)) windowsIssues.push('reserved-name');
+                const utf8Bytes = utf8Length(name);
                 return {
                     name, escaped: JSON.stringify(name), utf16Length: name.length,
-                    utf8Bytes: new TextEncoder().encode(name).length,
+                    utf8Bytes,
                     codePoints: Array.from(name, codePoint),
                     nfcDiffers: name !== name.normalize('NFC'), nfdDiffers: name !== name.normalize('NFD'),
                     trailingWhitespace: /\s$/u.test(name), trailingDot: name.endsWith('.'),
                     invisibleCodePoints: Array.from(name).filter(char => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(char)).map(codePoint),
-                    longName: name.length >= 240, percentEncoded, decodedPreview, windowsIssues,
+                    longName: name.length >= 240, longUtf8Name: utf8Bytes >= 240, percentEncoded, decodedPreview, windowsIssues,
                 };
             }) : [],
         };
@@ -968,16 +1057,44 @@
         for (const segment of failure.segments) {
             const name = JSON.stringify(segment.name);
             if (segment.longName) lines.push(t('filenameLong', { name, count: segment.utf16Length }));
+            else if (segment.longUtf8Name) lines.push(t('filenameLongUtf8', { name, bytes: segment.utf8Bytes }));
             if (segment.percentEncoded) lines.push(t(segment.decodedPreview === null ? 'filenameDecodeFailed' : 'filenamePercent', { name, preview: JSON.stringify(segment.decodedPreview) }));
             if (segment.windowsIssues.length) lines.push(t('filenameWindows', { name, reasons: segment.windowsIssues.map(reason => t(reasonKeys[reason])).join(', ') }));
         }
         if (failure.pathLengthWarning) lines.push(t('filenamePathLength', { count: failure.pathUtf16Length }));
+        if (failure.storedPathLengthWarning) lines.push(t('filenameStoredPathLength', { storedPath: failure.storedPath, count: failure.storedPath.length }));
         if (!lines.length) return '';
         lines.unshift(t('filenameObservations'));
         lines.push(t('filenameAbsoluteUnknown'));
-        if (failure.pathLengthWarning || failure.segments.some(segment => segment.longName)) lines.push(t('filenameShortPath'));
+        if (failure.pathLengthWarning || failure.storedPathLengthWarning || failure.segments.some(segment => segment.longName || segment.longUtf8Name)) lines.push(t('filenameShortPath'));
         if (failure.segments.some(segment => segment.percentEncoded || segment.windowsIssues.length)) lines.push(t('filenameRenameAdvice'));
         return lines.join('\n');
+    };
+    const formatDiagnosticDetail = (errors) => errors.map(failure => {
+        const recovery = filenameRecovery(failure);
+        return `[${failure.side || '?'} · ${failure.stage}/${failure.operation} · ${JSON.stringify(failure.path ?? '')}] ${failure.name}: ${failure.message}${recovery ? `\n${recovery}` : ''}`;
+    }).join('\n');
+
+    const buffersEqual = (sourceBuffer, targetBuffer) => {
+        if (sourceBuffer.byteLength !== targetBuffer.byteLength) return false;
+        const length = sourceBuffer.byteLength;
+        const wordCount = Math.floor(length / 8);
+        if (wordCount > 0) {
+            const sourceWords = new BigUint64Array(sourceBuffer, 0, wordCount);
+            const targetWords = new BigUint64Array(targetBuffer, 0, wordCount);
+            for (let index = 0; index < wordCount; index += 1) {
+                if (sourceWords[index] !== targetWords[index]) return false;
+            }
+        }
+        const tailStart = wordCount * 8;
+        if (tailStart < length) {
+            const sourceBytes = new Uint8Array(sourceBuffer);
+            const targetBytes = new Uint8Array(targetBuffer);
+            for (let index = tailStart; index < length; index += 1) {
+                if (sourceBytes[index] !== targetBytes[index]) return false;
+            }
+        }
+        return true;
     };
 
     const equalFileBytes = async (sourceFile, targetFile, onProgress = () => {}, isCancelled = () => false, diagnosticContexts = null) => {
@@ -991,6 +1108,7 @@
             onProgress(0, 0);
             return true;
         }
+        let lastYield = performance.now();
         for (let offset = 0; offset < sourceFile.size; offset += CONTENT_CHUNK_BYTES) {
             if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
             const end = Math.min(offset + CONTENT_CHUNK_BYTES, sourceFile.size);
@@ -999,11 +1117,13 @@
                 read(targetFile, offset, end, 1),
             ]);
             if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
-            const sourceBytes = new Uint8Array(sourceBuffer);
-            const targetBytes = new Uint8Array(targetBuffer);
-            if (sourceBytes.length !== targetBytes.length) return false;
-            for (let index = 0; index < sourceBytes.length; index += 1) if (sourceBytes[index] !== targetBytes[index]) return false;
+            if (!buffersEqual(sourceBuffer, targetBuffer)) return false;
             onProgress(end * 2, totalBytes);
+            if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
+                await yieldToMain();
+                lastYield = performance.now();
+                if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
+            }
         }
         return true;
     };
@@ -1170,21 +1290,22 @@
             if (snapshot.text !== fresh.text) throw new Error('Version index changed');
             return fresh;
         };
-        const writeFile = async (root, path, value, handle = null) => {
+        const writeFile = async (root, path, value, handle = null, hooks = {}) => {
+            const reportStage = (operation) => {
+                if (hooks.context) hooks.onActivity?.({ ...hooks.context, operation });
+                hooks.onStage?.(operation);
+            };
             if (!handle) {
+                reportStage('getDirectoryHandle');
                 const parts = safeSegments(path);
                 const name = parts.pop();
                 const directory = await directoryFor(root, parts, true);
+                reportStage('getFileHandle');
                 handle = await directory.getFileHandle(name, { create: true });
             }
+            reportStage('createWritable');
             const writable = await handle.createWritable();
-            try {
-                await writable.write(value);
-                await writable.close();
-            } catch (error) {
-                try { await writable.abort?.(); } catch { /* Preserve the write failure. */ }
-                throw error;
-            }
+            await writeFileData(writable, value, { onProgress: hooks.onProgress, onStage: reportStage });
         };
         const writeIndexSnapshot = async (snapshot, nextIndex) => {
             if (!snapshot.versionRoot) throw new Error('Version store is missing');
@@ -1575,48 +1696,67 @@
             try { return await work(); }
             finally { versionWriting = false; }
         };
-        const captureOwned = async ({ action, handles, runId, direction, reason = 'before-overwrite' }) => {
+        const captureOwned = async ({ action, handles, runId, direction, reason = 'before-overwrite', onProgress, onActivity, onStage }) => {
             const root = handles[action.toSide];
             const destinationPath = action.destinationPath || action.path;
-            const parts = originalSegments(destinationPath);
-            const destination = await getExistingFile(root, destinationPath);
-            if (!destination) return null;
-            const destinationFile = await destination.getFile();
-            let indexSnapshot = await readIndexSnapshot(root);
-            requireIdleIndex(indexSnapshot.index);
-            if (!indexSnapshot.versionRoot) {
-                await validateIndexSnapshot(indexSnapshot);
-                const versionRoot = await directoryFor(root, ['.filenally'], true);
-                indexSnapshot = await readIndexSnapshot(root);
-                await sameSnapshotHandle(versionRoot, indexSnapshot.versionRoot, false, () => {});
-                if (indexSnapshot.indexHandle) throw new Error('Version index changed');
+            let context = { side: action.toSide, rootName: root?.name || '', stage: 'sync-version-capture', operation: 'getFileHandle', path: destinationPath };
+            const reportActivity = (next) => {
+                context = { ...context, ...next };
+                onActivity?.(context);
+            };
+            try {
+                const parts = originalSegments(destinationPath);
+                reportActivity({ operation: 'getFileHandle' });
+                const destination = await getExistingFile(root, destinationPath);
+                if (!destination) return null;
+                reportActivity({ operation: 'getFile' });
+                const destinationFile = await destination.getFile();
+                reportActivity({ operation: 'readIndex', fileSize: destinationFile.size });
+                let indexSnapshot = await readIndexSnapshot(root);
+                requireIdleIndex(indexSnapshot.index);
+                if (!indexSnapshot.versionRoot) {
+                    await validateIndexSnapshot(indexSnapshot);
+                    const versionRoot = await directoryFor(root, ['.filenally'], true);
+                    indexSnapshot = await readIndexSnapshot(root);
+                    await sameSnapshotHandle(versionRoot, indexSnapshot.versionRoot, false, () => {});
+                    if (indexSnapshot.indexHandle) throw new Error('Version index changed');
+                }
+                const id = uid();
+                const storedPath = ['versions', id, ...parts].join('/');
+                const record = cleanRecord({
+                    id,
+                    capturedAt: nowIso(),
+                    originalPath: destinationPath,
+                    storedPath,
+                    size: destinationFile.size,
+                    type: destinationFile.type,
+                    lastModified: destinationFile.lastModified,
+                    reason,
+                    runId,
+                    direction,
+                    fromSide: action.fromSide,
+                    toSide: action.toSide,
+                });
+                if (!record) throw new Error('Could not create version record');
+                if (indexSnapshot.index.versions.some((item) => item.id === record.id)) {
+                    throw new Error('Duplicate version IDs');
+                }
+                reportActivity({ operation: 'write', storedPath: `.filenally/${storedPath}` });
+                await writeFile(indexSnapshot.versionRoot, storedPath, destinationFile, null, {
+                    onProgress,
+                    onActivity: reportActivity,
+                    onStage,
+                    context,
+                });
+                reportActivity({ operation: 'writeIndex' });
+                indexSnapshot = await validateIndexSnapshot(indexSnapshot);
+                requireIdleIndex(indexSnapshot.index);
+                const index = { ...indexSnapshot.index, versions: [...indexSnapshot.index.versions, record] };
+                await writeIndexSnapshot(indexSnapshot, index);
+                return Object.freeze(record);
+            } catch (error) {
+                throw reason === 'before-overwrite' ? comparisonError(error, context) : error;
             }
-            const id = uid();
-            const storedPath = ['versions', id, ...parts].join('/');
-            const record = cleanRecord({
-                id,
-                capturedAt: nowIso(),
-                originalPath: destinationPath,
-                storedPath,
-                size: destinationFile.size,
-                type: destinationFile.type,
-                lastModified: destinationFile.lastModified,
-                reason,
-                runId,
-                direction,
-                fromSide: action.fromSide,
-                toSide: action.toSide,
-            });
-            if (!record) throw new Error('Could not create version record');
-            if (indexSnapshot.index.versions.some((item) => item.id === record.id)) {
-                throw new Error('Duplicate version IDs');
-            }
-            await writeFile(indexSnapshot.versionRoot, storedPath, destinationFile);
-            indexSnapshot = await validateIndexSnapshot(indexSnapshot);
-            requireIdleIndex(indexSnapshot.index);
-            const index = { ...indexSnapshot.index, versions: [...indexSnapshot.index.versions, record] };
-            await writeIndexSnapshot(indexSnapshot, index);
-            return Object.freeze(record);
         };
         const capture = (options) => withVersionWriter(() => captureOwned(options));
         const list = async (root, check = () => {}) => {
@@ -2532,7 +2672,7 @@
             const dot = file.lastIndexOf('.');
             const stem = dot > 0 ? file.slice(0, dot) : file;
             const ext = dot > 0 ? file.slice(dot) : '';
-            return [...parts, `${stem}.conflict-${side}-${stamp}${ext}`].join('/');
+            return [...parts, boundedFilename(stem, `.conflict-${side}-${stamp}`, ext)].join('/');
         };
 
         const plan = ({
@@ -2718,33 +2858,66 @@
     })();
 
     const FileAdapter = (() => {
-        const scan = async (directory, excludes, currentPath = '', side = '', rootName = directory.name) => {
+        const scan = async (directory, excludes, currentPath = '', side = '', rootName = directory.name, options = {}) => {
+            const {
+                isCancelled = () => false,
+                onProgress = () => {},
+                onActivity = () => {},
+                stage = 'scan',
+                state = { visited: 0, lastYield: performance.now(), lastReport: 0 },
+            } = options;
             const files = new Map();
             const directories = new Set();
-            let context = { stage: 'scan', operation: 'values', side, rootName, path: currentPath };
+            let context = { stage, operation: 'values', side, rootName, path: currentPath };
+            const maybeYield = async (path) => {
+                const now = performance.now();
+                if (state.visited % 64 === 0 || now - state.lastReport >= 100) {
+                    onProgress({ visited: state.visited, path, side });
+                    state.lastReport = now;
+                }
+                if (now - state.lastYield >= YIELD_INTERVAL_MS) {
+                    await yieldToMain();
+                    state.lastYield = performance.now();
+                    comparisonCheck(isCancelled);
+                }
+            };
             try {
+                comparisonCheck(isCancelled);
+                onActivity(context);
                 for await (const entry of directory.values()) {
+                    comparisonCheck(isCancelled);
                     const path = currentPath ? `${currentPath}/${entry.name}` : entry.name;
-                    context = { stage: 'scan', operation: 'validate-path', side, rootName, path };
+                    context = { stage, operation: 'validate-path', side, rootName, path };
+                    onActivity(context);
                     safeSegments(path);
+                    state.visited += 1;
                     if (entry.kind === 'file') {
                         context.operation = 'getFile';
+                        onActivity(context);
                         const file = await entry.getFile();
+                        comparisonCheck(isCancelled);
                         files.set(path, { kind: 'file', name: entry.name, path, size: file.size, lastModified: file.lastModified, handle: entry, side, rootName });
+                        await maybeYield(path);
                     } else if (!excludes.includes(entry.name)) {
                         directories.add(path);
-                        const nested = await scan(entry, excludes, path, side, rootName);
+                        await maybeYield(path);
+                        const nested = await scan(entry, excludes, path, side, rootName, { isCancelled, onProgress, onActivity, stage, state });
                         for (const [key, value] of nested.files) files.set(key, value);
                         for (const nestedPath of nested.directories) directories.add(nestedPath);
                     }
-                    context = { stage: 'scan', operation: 'values', side, rootName, path: currentPath };
+                    context = { stage, operation: 'values', side, rootName, path: currentPath };
+                    onActivity(context);
                 }
-            } catch (error) { throw comparisonError(error, context); }
+            } catch (error) {
+                if (error?.name === 'AbortError' && isCancelled()) throw error;
+                throw comparisonError(error, context);
+            }
             return { files, directories };
         };
-        const compareContent = async (source, target, onProgress, isCancelled, stage = 'compare-content') => {
+        const compareContent = async (source, target, onProgress, isCancelled, stage = 'compare-content', onActivity = () => {}) => {
             if (source.size !== target.size) return false;
-            const contexts = [source, target].map(file => ({ stage, operation: 'getFile', side: file.side, rootName: file.rootName, path: file.path }));
+            const contexts = [source, target].map(file => ({ stage, operation: 'getFile', side: file.side, rootName: file.rootName, path: file.path, fileSize: file.size }));
+            onActivity(contexts[0]);
             const [sourceFile, targetFile] = await Promise.all([
                 comparisonRead(contexts[0], () => source.handle.getFile()),
                 comparisonRead(contexts[1], () => target.handle.getFile()),
@@ -2752,23 +2925,96 @@
             if (sourceFile.size !== source.size || targetFile.size !== target.size
                 || sourceFile.lastModified !== source.lastModified || targetFile.lastModified !== target.lastModified
                 || sourceFile.size !== targetFile.size) return false;
-            return equalFileBytes(sourceFile, targetFile, onProgress, isCancelled, contexts);
+            const chunkContexts = contexts.map(context => ({ ...context, operation: 'arrayBuffer' }));
+            onActivity(chunkContexts[0]);
+            return equalFileBytes(sourceFile, targetFile, (current, total) => {
+                onActivity(chunkContexts[0]);
+                onProgress?.(current, total);
+            }, isCancelled, chunkContexts);
         };
-        const verifyRenameMatches = async (actions, files, isCancelled) => {
+        const verifyRenameMatches = async (actions, files, isCancelled, onProgress = () => {}, onActivity = () => {}) => {
             const trashes = actions.filter((action) => action.type === 'trash');
             const copies = actions.filter((action) => action.type === 'copy' && action.sourcePath === action.destinationPath);
-            const matches = [];
+            const trashBuckets = new Map();
+            const copyBuckets = new Map();
             for (let trashIndex = 0; trashIndex < trashes.length; trashIndex += 1) {
                 const trash = trashes[trashIndex];
                 const trashFile = files[trash.side].get(trash.path);
                 if (!trashFile) continue;
-                for (let copyIndex = 0; copyIndex < copies.length; copyIndex += 1) {
-                    const copy = copies[copyIndex];
-                    if (trash.side !== copy.toSide) continue;
-                    const copyFile = files[copy.fromSide].get(copy.sourcePath);
-                    if (!copyFile || Number(trashFile.size) !== Number(copyFile.size)) continue;
-                    if (await compareContent(trashFile, copyFile, () => {}, isCancelled, 'rename-detection')) {
-                        matches.push({ trashIndex, copyIndex, key: renameMatchKey(trash, copy) });
+                const key = `${trash.side}:${Number(trashFile.size)}`;
+                if (!trashBuckets.has(key)) trashBuckets.set(key, []);
+                trashBuckets.get(key).push({ trashIndex, trash, trashFile });
+            }
+            for (let copyIndex = 0; copyIndex < copies.length; copyIndex += 1) {
+                const copy = copies[copyIndex];
+                const copyFile = files[copy.fromSide].get(copy.sourcePath);
+                if (!copyFile) continue;
+                const key = `${copy.toSide}:${Number(copyFile.size)}`;
+                if (!copyBuckets.has(key)) copyBuckets.set(key, []);
+                copyBuckets.get(key).push({ copyIndex, copy, copyFile });
+            }
+            let totalBytes = 0;
+            for (const [key, tList] of trashBuckets) {
+                const cList = copyBuckets.get(key);
+                if (!cList) continue;
+                const size = Number(tList[0].trashFile.size);
+                if (size > 0) totalBytes += tList.length * cList.length * size * 2;
+            }
+            let doneBytes = 0;
+            let lastYield = performance.now();
+            const maybeYield = async () => {
+                if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
+                    await yieldToMain();
+                    lastYield = performance.now();
+                }
+                comparisonCheck(isCancelled);
+            };
+            const matches = [];
+            for (const [key, tList] of trashBuckets) {
+                comparisonCheck(isCancelled);
+                const cList = copyBuckets.get(key);
+                if (!cList) continue;
+                const size = Number(tList[0].trashFile.size);
+                if (size === 0 && (tList.length > 1 || cList.length > 1)) {
+                    const liveTrashes = [];
+                    for (const item of tList) {
+                        comparisonCheck(isCancelled);
+                        const context = { stage: 'rename-detection', operation: 'getFile', side: item.trashFile.side, rootName: item.trashFile.rootName, path: item.trashFile.path, fileSize: 0 };
+                        onActivity(context);
+                        const live = await comparisonRead(context, () => item.trashFile.handle.getFile());
+                        if (live.size === 0 && live.lastModified === item.trashFile.lastModified) liveTrashes.push(item);
+                        await maybeYield();
+                    }
+                    const liveCopies = [];
+                    for (const item of cList) {
+                        comparisonCheck(isCancelled);
+                        const context = { stage: 'rename-detection', operation: 'getFile', side: item.copyFile.side, rootName: item.copyFile.rootName, path: item.copyFile.path, fileSize: 0 };
+                        onActivity(context);
+                        const live = await comparisonRead(context, () => item.copyFile.handle.getFile());
+                        if (live.size === 0 && live.lastModified === item.copyFile.lastModified) liveCopies.push(item);
+                        await maybeYield();
+                    }
+                    if (liveTrashes.length === 1 && liveCopies.length === 1) {
+                        const tItem = liveTrashes[0];
+                        const cItem = liveCopies[0];
+                        if (await compareContent(tItem.trashFile, cItem.copyFile, () => {}, isCancelled, 'rename-detection', onActivity)) {
+                            matches.push({ trashIndex: tItem.trashIndex, copyIndex: cItem.copyIndex, key: renameMatchKey(tItem.trash, cItem.copy) });
+                        }
+                    }
+                    continue;
+                }
+                for (const tItem of tList) {
+                    for (const cItem of cList) {
+                        comparisonCheck(isCancelled);
+                        const pairBytes = size * 2;
+                        const equal = await compareContent(tItem.trashFile, cItem.copyFile, (current) => {
+                            onProgress(doneBytes + current, totalBytes, cItem.copyFile.path);
+                        }, isCancelled, 'rename-detection', onActivity);
+                        doneBytes += pairBytes;
+                        if (equal) {
+                            matches.push({ trashIndex: tItem.trashIndex, copyIndex: cItem.copyIndex, key: renameMatchKey(tItem.trash, cItem.copy) });
+                        }
+                        await maybeYield();
                     }
                 }
             }
@@ -2782,91 +3028,165 @@
                 .filter((match) => trashCounts.get(match.trashIndex) === 1 && copyCounts.get(match.copyIndex) === 1)
                 .map((match) => match.key));
         };
-        const copy = async (action, handles) => {
+        const copy = async (action, handles, hooks = {}) => {
             const sourceRoot = handles[action.fromSide];
             const targetRoot = handles[action.toSide];
-            const sourceHandle = await fileHandleFor(sourceRoot, action.sourcePath);
-            const sourceFile = await sourceHandle.getFile();
-            const parts = safeSegments(action.destinationPath);
-            const name = parts.pop();
-            const targetDirectory = await directoryFor(targetRoot, parts, true);
-            const targetHandle = await targetDirectory.getFileHandle(name, { create: true });
-            const writable = await targetHandle.createWritable();
-            await writable.write(sourceFile);
-            await writable.close();
+            let context = { side: action.fromSide, rootName: sourceRoot?.name || '', stage: 'sync-copy', operation: 'getFileHandle', path: action.sourcePath };
+            const reportActivity = (next) => {
+                context = { ...context, ...next };
+                hooks.onActivity?.(context);
+            };
+            try {
+                reportActivity({ side: action.fromSide, rootName: sourceRoot?.name || '', operation: 'getFileHandle', path: action.sourcePath });
+                const sourceHandle = await fileHandleFor(sourceRoot, action.sourcePath);
+                reportActivity({ operation: 'getFile' });
+                const sourceFile = await sourceHandle.getFile();
+                reportActivity({ side: action.toSide, rootName: targetRoot?.name || '', operation: 'getDirectoryHandle', path: action.destinationPath, fileSize: sourceFile.size });
+                const parts = safeSegments(action.destinationPath);
+                const name = parts.pop();
+                const targetDirectory = await directoryFor(targetRoot, parts, true);
+                reportActivity({ operation: 'getFileHandle' });
+                const targetHandle = await targetDirectory.getFileHandle(name, { create: true });
+                reportActivity({ operation: 'createWritable' });
+                const writable = await targetHandle.createWritable();
+                await writeFileData(writable, sourceFile, {
+                    onProgress: hooks.onProgress,
+                    onStage: (operation) => {
+                        reportActivity({ operation });
+                        hooks.onStage?.(operation);
+                    },
+                });
+            } catch (error) { throw comparisonError(error, context); }
         };
-        const moveToTrash = async (action, handles, stamp) => {
+        const moveToTrash = async (action, handles, stamp, hooks = {}) => {
             const root = handles[action.side];
-            const sourceHandle = await fileHandleFor(root, action.path);
-            const sourceFile = await sourceHandle.getFile();
-            const originalParts = safeSegments(action.path);
-            const name = originalParts.pop();
-            const trashDirectory = await directoryFor(root, ['.trash', stamp, ...originalParts], true);
-            let trashName = name;
-            for (let suffix = 1; suffix < 10000; suffix += 1) {
-                try {
-                    await trashDirectory.getFileHandle(trashName);
-                    const dot = name.lastIndexOf('.');
-                    const stem = dot > 0 ? name.slice(0, dot) : name;
-                    const extension = dot > 0 ? name.slice(dot) : '';
-                    trashName = `${stem}.${suffix}${extension}`;
-                } catch (error) {
-                    if (error?.name === 'NotFoundError') break;
-                    throw error;
+            let context = { side: action.side, rootName: root?.name || '', stage: 'sync-trash', operation: 'getFileHandle', path: action.path };
+            const reportActivity = (next) => {
+                context = { ...context, ...next };
+                hooks.onActivity?.(context);
+            };
+            try {
+                reportActivity({ operation: 'getFileHandle' });
+                const sourceHandle = await fileHandleFor(root, action.path);
+                reportActivity({ operation: 'getFile' });
+                const sourceFile = await sourceHandle.getFile();
+                const originalParts = safeSegments(action.path);
+                const name = originalParts.pop();
+                const trashDirParts = ['.trash', stamp, ...originalParts];
+                reportActivity({ operation: 'getDirectoryHandle', storedPath: trashDirParts.join('/'), fileSize: sourceFile.size });
+                const trashDirectory = await directoryFor(root, trashDirParts, true);
+                let trashName = name;
+                const dot = name.lastIndexOf('.');
+                const stem = dot > 0 ? name.slice(0, dot) : name;
+                const extension = dot > 0 ? name.slice(dot) : '';
+                for (let suffix = 1; suffix < 10000; suffix += 1) {
+                    try {
+                        await trashDirectory.getFileHandle(trashName);
+                        trashName = boundedFilename(stem, `.${suffix}`, extension);
+                    } catch (error) {
+                        if (error?.name === 'NotFoundError') break;
+                        throw error;
+                    }
                 }
-            }
-            const trashHandle = await trashDirectory.getFileHandle(trashName, { create: true });
-            const writable = await trashHandle.createWritable();
-            await writable.write(sourceFile);
-            await writable.close();
-            const originalDirectory = await directoryFor(root, originalParts, false);
-            await originalDirectory.removeEntry(name);
+                const storedPath = [...trashDirParts, trashName].join('/');
+                reportActivity({ operation: 'getFileHandle', storedPath });
+                const trashHandle = await trashDirectory.getFileHandle(trashName, { create: true });
+                reportActivity({ operation: 'createWritable', storedPath });
+                const writable = await trashHandle.createWritable();
+                await writeFileData(writable, sourceFile, {
+                    onProgress: hooks.onProgress,
+                    onStage: (operation) => {
+                        reportActivity({ operation });
+                        hooks.onStage?.(operation);
+                    },
+                });
+                reportActivity({ operation: 'removeEntry' });
+                const originalDirectory = await directoryFor(root, originalParts, false);
+                await originalDirectory.removeEntry(name);
+            } catch (error) { throw comparisonError(error, context); }
         };
-        const createDirectory = async (action, handles) => {
-            await directoryFor(handles[action.side], safeSegments(action.path), true);
-        };
-        const moveDirectoryToTrash = async (action, handles, stamp) => {
+        const createDirectory = async (action, handles, hooks = {}) => {
             const root = handles[action.side];
-            const parts = safeSegments(action.path);
-            const name = parts.pop();
-            const parent = await directoryFor(root, parts, false);
-            const directory = await parent.getDirectoryHandle(name);
-            for await (const entry of directory.values()) {
-                throw new DOMException(`Directory is not empty: ${entry.name}`, 'InvalidModificationError');
-            }
-            await directoryFor(root, ['.trash', stamp, ...parts, name], true);
-            await parent.removeEntry(name);
+            const context = { side: action.side, rootName: root?.name || '', stage: 'sync-create-directory', operation: 'getDirectoryHandle', path: action.path };
+            hooks.onActivity?.(context);
+            try { await directoryFor(root, safeSegments(action.path), true); }
+            catch (error) { throw comparisonError(error, context); }
         };
-        const rename = async (action, handles) => {
-            const root = handles[action.side || action.toSide || 'target'];
+        const moveDirectoryToTrash = async (action, handles, stamp, hooks = {}) => {
+            const root = handles[action.side];
+            let context = { side: action.side, rootName: root?.name || '', stage: 'sync-trash-directory', operation: 'getDirectoryHandle', path: action.path };
+            const reportActivity = (next) => {
+                context = { ...context, ...next };
+                hooks.onActivity?.(context);
+            };
+            try {
+                reportActivity({ operation: 'getDirectoryHandle' });
+                const parts = safeSegments(action.path);
+                const name = parts.pop();
+                const parent = await directoryFor(root, parts, false);
+                const directory = await parent.getDirectoryHandle(name);
+                reportActivity({ operation: 'values' });
+                for await (const entry of directory.values()) {
+                    throw new DOMException(`Directory is not empty: ${entry.name}`, 'InvalidModificationError');
+                }
+                const storedPath = ['.trash', stamp, ...parts, name].join('/');
+                reportActivity({ operation: 'getDirectoryHandle', storedPath });
+                await directoryFor(root, ['.trash', stamp, ...parts, name], true);
+                reportActivity({ operation: 'removeEntry', storedPath });
+                await parent.removeEntry(name);
+            } catch (error) { throw comparisonError(error, context); }
+        };
+        const rename = async (action, handles, hooks = {}) => {
+            const side = action.side || action.toSide || 'target';
+            const root = handles[side];
             const oldPath = action.oldPath || action.sourcePath;
             const newPath = action.destinationPath || action.path;
+            let context = { side, rootName: root?.name || '', stage: 'sync-rename', operation: 'getDirectoryHandle', path: newPath };
+            const reportActivity = (next) => {
+                context = { ...context, ...next };
+                hooks.onActivity?.(context);
+            };
+            try {
+                const oldParts = safeSegments(oldPath);
+                const oldName = oldParts.pop();
+                reportActivity({ operation: 'getDirectoryHandle', path: oldPath });
+                const oldDirectory = await directoryFor(root, oldParts, false);
 
-            const oldParts = safeSegments(oldPath);
-            const oldName = oldParts.pop();
-            const oldDirectory = await directoryFor(root, oldParts, false);
+                const newParts = safeSegments(newPath);
+                const newName = newParts.pop();
+                reportActivity({ operation: 'getDirectoryHandle', path: newPath });
+                const newDirectory = await directoryFor(root, newParts, true);
 
-            const newParts = safeSegments(newPath);
-            const newName = newParts.pop();
-            const newDirectory = await directoryFor(root, newParts, true);
+                reportActivity({ operation: 'getFileHandle', path: oldPath });
+                const sourceHandle = await oldDirectory.getFileHandle(oldName);
 
-            const sourceHandle = await oldDirectory.getFileHandle(oldName);
-
-            if (typeof sourceHandle.move === 'function') {
-                try {
-                    await sourceHandle.move(newDirectory, newName);
-                    return;
-                } catch {
-                    // Fallback to copy + remove
+                if (typeof sourceHandle.move === 'function') {
+                    try {
+                        reportActivity({ operation: 'move', path: newPath });
+                        await sourceHandle.move(newDirectory, newName);
+                        return;
+                    } catch {
+                        // Fallback to copy + remove
+                    }
                 }
-            }
 
-            const sourceFile = await sourceHandle.getFile();
-            const newHandle = await newDirectory.getFileHandle(newName, { create: true });
-            const writable = await newHandle.createWritable();
-            await writable.write(sourceFile);
-            await writable.close();
-            await oldDirectory.removeEntry(oldName);
+                reportActivity({ operation: 'getFile', path: oldPath });
+                const sourceFile = await sourceHandle.getFile();
+                reportActivity({ operation: 'getFileHandle', path: newPath, fileSize: sourceFile.size });
+                const newHandle = await newDirectory.getFileHandle(newName, { create: true });
+                reportActivity({ operation: 'createWritable', path: newPath });
+                const writable = await newHandle.createWritable();
+                await writeFileData(writable, sourceFile, {
+                    onProgress: hooks.onProgress,
+                    onStage: (operation) => {
+                        reportActivity({ operation });
+                        hooks.onStage?.(operation);
+                    },
+                });
+                reportActivity({ operation: 'removeEntry', path: oldPath });
+                const sameEntry = typeof sourceHandle.isSameEntry === 'function' && await sourceHandle.isSameEntry(newHandle);
+                if (!sameEntry) await oldDirectory.removeEntry(oldName);
+            } catch (error) { throw comparisonError(error, context); }
         };
         return Object.freeze({ compareContent, copy, createDirectory, moveDirectoryToTrash, moveToTrash, rename, scan, verifyRenameMatches });
     })();
@@ -3060,8 +3380,8 @@
         unchanged: ['statusUnchanged', 'neutral'], baseline: ['statusBaseline', 'info'], 'copy-out': ['statusCopyOut', 'success'], 'copy-in': ['statusCopyIn', 'info'], trash: ['statusTrash', 'danger'], 'create-directory': ['statusCreateDirectory', 'success'], 'baseline-directory': ['statusBaselineDirectory', 'info'], 'trash-directory': ['statusTrashDirectory', 'danger'], conflict: ['statusConflict', 'warning'], skipped: ['statusSkipped', 'warning'], protected: ['statusProtected', 'neutral'], missing: ['statusNew', 'neutral'], rename: ['statusRename', 'info'],
     }[code] || ['statusUnchanged', 'neutral']);
     const appendEmptyRow = (body, text) => { body.replaceChildren(); const row = body.insertRow(); const cell = row.insertCell(); cell.colSpan = 4; cell.className = 'empty-cell'; cell.textContent = text; };
-    const appendEntryRow = (body, entry, path, status) => {
-        const row = body.insertRow();
+    const appendEntryRow = (container, entry, path, status) => {
+        const row = document.createElement('tr');
         const nameCell = row.insertCell();
         const isDirectory = entry.kind === 'directory';
         const name = document.createElement('div'); name.className = 'file-name'; name.textContent = isDirectory ? `${entry.name}/` : entry.name;
@@ -3073,9 +3393,9 @@
         const [key, tone] = statusPresentation(status);
         const badge = document.createElement('span'); badge.className = `badge badge-${tone}`; badge.textContent = t(key);
         statusCell.append(badge);
+        container.append(row);
     };
     const renderRows = () => {
-        elements.srcBody.replaceChildren(); elements.tgtBody.replaceChildren();
         const rows = model.plan?.rows || [...new Set([...model.sourceFiles.keys(), ...model.targetFiles.keys(), ...model.sourceDirectories, ...model.targetDirectories])].map((path) => ({
             path,
             source: model.sourceFiles.get(path) || (model.sourceDirectories.has(path) ? directoryEntry(path) : null),
@@ -3084,15 +3404,19 @@
             targetStatus: 'unchanged',
         }));
         const visibleRows = model.showChangedOnly ? rows.filter((row) => !['unchanged', 'baseline', 'baseline-directory'].includes(row.sourceStatus) || !['unchanged', 'baseline', 'baseline-directory'].includes(row.targetStatus)) : rows;
+        const srcFragment = document.createDocumentFragment();
+        const tgtFragment = document.createDocumentFragment();
         for (const row of visibleRows) {
-            if (row.source) appendEntryRow(elements.srcBody, row.source, row.path, row.sourceStatus);
-            else if (row.sourceStatus === 'create-directory') appendEntryRow(elements.srcBody, directoryEntry(row.path), row.path, row.sourceStatus);
-            if (row.target) appendEntryRow(elements.tgtBody, row.target, row.path, row.targetStatus);
-            else if (row.targetStatus === 'create-directory') appendEntryRow(elements.tgtBody, directoryEntry(row.path), row.path, row.targetStatus);
+            if (row.source) appendEntryRow(srcFragment, row.source, row.path, row.sourceStatus);
+            else if (row.sourceStatus === 'create-directory') appendEntryRow(srcFragment, directoryEntry(row.path), row.path, row.sourceStatus);
+            if (row.target) appendEntryRow(tgtFragment, row.target, row.path, row.targetStatus);
+            else if (row.targetStatus === 'create-directory') appendEntryRow(tgtFragment, directoryEntry(row.path), row.path, row.targetStatus);
         }
         const emptyKey = model.showChangedOnly ? 'emptyChangedFiles' : 'emptyFiles';
-        if (!elements.srcBody.children.length) appendEmptyRow(elements.srcBody, t(emptyKey));
-        if (!elements.tgtBody.children.length) appendEmptyRow(elements.tgtBody, t(emptyKey));
+        if (srcFragment.childNodes.length) elements.srcBody.replaceChildren(srcFragment);
+        else appendEmptyRow(elements.srcBody, t(emptyKey));
+        if (tgtFragment.childNodes.length) elements.tgtBody.replaceChildren(tgtFragment);
+        else appendEmptyRow(elements.tgtBody, t(emptyKey));
         elements.srcCount.textContent = String(visibleRows.filter((row) => row.source).length);
         elements.tgtCount.textContent = String(visibleRows.filter((row) => row.target).length);
     };
@@ -3182,13 +3506,83 @@
             }
         }
     };
-    const formatBytes = (value) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / (1024 * 1024)).toFixed(1)} MB`;
-    const updateProgress = (current, total, path = '', unit = 'items') => {
-        const percent = total ? Math.round((current / total) * 100) : 0;
-        const detail = unit === 'bytes' ? `${formatBytes(current)} / ${formatBytes(total)}` : `${current}/${total}`;
-        elements.progress.dataset.visible = 'true'; elements.progressText.textContent = path || t('preparing'); elements.progressPercent.textContent = `${percent}% (${detail})`;
+    const formatBytes = (value) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : value < 1024 * 1024 * 1024 ? `${(value / (1024 * 1024)).toFixed(1)} MB` : `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    let lastProgressLabel = '';
+    const updateProgress = (current, total, path = '', unit = 'items', detailOverride = '') => {
+        const percent = total ? Math.min(100, Math.round((current / total) * 100)) : 0;
+        const detail = detailOverride || (unit === 'bytes' ? `${formatBytes(current)} / ${formatBytes(total)}` : `${Math.floor(current)}/${total}`);
+        lastProgressLabel = path || t('preparing');
+        elements.progress.dataset.visible = 'true'; elements.progressText.textContent = lastProgressLabel; elements.progressPercent.textContent = `${percent}% (${detail})`;
         elements.progressFill.style.width = `${percent}%`; elements.progressBar.setAttribute('aria-valuenow', String(percent));
     };
+
+    const OperationWatchdog = (() => {
+        let noticeMs = 5000;
+        let warnMs = 15000;
+        let timer = null;
+        let startedAt = '';
+        let phaseKind = '';
+        let current = null;
+        let warned = false;
+        const setThresholds = (options = {}) => {
+            if (Number.isFinite(options.noticeMs) && options.noticeMs > 0) noticeMs = options.noticeMs;
+            if (Number.isFinite(options.warnMs) && options.warnMs > 0) warnMs = options.warnMs;
+        };
+        const tick = () => {
+            if (!current) return;
+            const elapsedMs = Date.now() - current.lastActivityAt;
+            const seconds = Math.max(1, Math.floor(elapsedMs / 1000));
+            if (elapsedMs >= noticeMs) {
+                const suffix = t('elapsedSuffix', { seconds });
+                elements.progress.dataset.visible = 'true';
+                elements.progressText.textContent = `${lastProgressLabel || current.path || t('preparing')} ${suffix}`;
+            }
+            if (elapsedMs >= warnMs && !warned) {
+                warned = true;
+                const { lastActivityAt, ...context } = current;
+                const stallError = comparisonError(
+                    Object.assign(new Error(`Waiting ${elapsedMs}ms for ${context.operation || 'operation'}`), { name: 'OperationStalledWarning' }),
+                    context,
+                );
+                const failure = diagnosticFailure(stallError);
+                model.comparisonDiagnostic = {
+                    schemaVersion: 1, version: DEBUG_VERSION, status: 'stalled', phase: phaseKind,
+                    startedAt, stalledAt: nowIso(), elapsedMs,
+                    browser: { userAgent: navigator.userAgent, language: navigator.language },
+                    comparisonMode: elements.comparison.value, direction: elements.direction.value,
+                    excludes: normalizeExcludes(elements.excludes.value), errors: [failure],
+                    note: 'Operation stall snapshot. Paths are relative to selected roots. Filename observations are not proof of the cause. File contents are not included.',
+                };
+                $('#btnDownloadDiagnostic').disabled = false;
+                const targetPath = context.path || context.rootName || '';
+                const recovery = filenameRecovery(failure);
+                const warningMessage = t('stallWarning', { stage: context.stage || phaseKind, operation: context.operation || 'wait', seconds, path: JSON.stringify(targetPath) });
+                addLog(recovery ? `${warningMessage}\n${recovery}` : warningMessage);
+                if (!model.abortRequested) setStatus(t('stallStatus', { seconds, path: targetPath }), 'warning', 'alert');
+            }
+        };
+        const start = (kind) => {
+            stop();
+            phaseKind = kind;
+            startedAt = nowIso();
+            warned = false;
+            current = { stage: kind, operation: 'start', path: '', lastActivityAt: Date.now() };
+            const intervalMs = Math.max(25, Math.min(1000, Math.floor(Math.min(noticeMs, warnMs) / 2)));
+            timer = setInterval(tick, intervalMs);
+        };
+        const activity = (context = {}) => {
+            if (!timer) return;
+            current = { ...context, lastActivityAt: Date.now() };
+            warned = false;
+        };
+        const stop = () => {
+            if (timer !== null) clearInterval(timer);
+            timer = null;
+            current = null;
+            warned = false;
+        };
+        return Object.freeze({ activity, setThresholds, start, stop });
+    })();
 
     const buildManifest = (sourceFiles, targetFiles) => {
         const manifest = {};
@@ -3214,7 +3608,10 @@
         const run = async (plan, context) => {
             const startedAt = nowIso();
             const startedMs = Date.now();
+            const watchdog = context.watchdog || { activity: () => {} };
             let completed = 0;
+            let lastCheckpointSave = Date.now();
+            const totalActions = plan.actions.length;
             const entries = plan.actions.map((action, index) => ({
                 sequence: index + 1,
                 action: action.type,
@@ -3231,51 +3628,88 @@
                 versionId: '',
                 versionPath: '',
             }));
-            const finish = (status, errors) => {
+            const finish = (status, errors, failedError = null) => {
                 const endedAt = nowIso();
-                const runLog = { id: plan.id, profileId: context.profile.id, startedAt, endedAt, durationMs: Date.now() - startedMs, direction: context.direction, status, completed, total: plan.actions.length, errors, entries };
-                return { status, completed, total: plan.actions.length, errors, runLog };
+                const runLog = { id: plan.id, profileId: context.profile.id, startedAt, endedAt, durationMs: Date.now() - startedMs, direction: context.direction, status, completed, total: totalActions, errors, entries };
+                return { status, completed, total: totalActions, errors, failedError, runLog };
             };
-            for (let index = 0; index < plan.actions.length; index += 1) {
+            const stageKeyForAction = (type) => ({
+                copy: 'stageCopy',
+                rename: 'stageRename',
+                trash: 'stageTrash',
+                'create-directory': 'actionCreateDirectory',
+                'trash-directory': 'stageTrash',
+                baseline: 'actionBaseline',
+                'baseline-directory': 'actionBaselineDirectory',
+            }[type] || 'preparing');
+            const makeTransferHooks = (stageKey, actionPath, weightStart = 0, weightSpan = 1) => {
+                let currentStage = t(stageKey);
+                return {
+                    onActivity: (activityContext) => watchdog.activity(activityContext),
+                    onStage: (op) => {
+                        currentStage = op === 'close' ? t('stageFinalizing') : t(stageKey);
+                        updateProgress(completed + weightStart, totalActions, `[${currentStage}] ${actionPath}`);
+                    },
+                    onProgress: (done, total) => {
+                        const ratio = total > 0 ? Math.min(1, done / total) : 1;
+                        const detail = total > 0 ? `${completed}/${totalActions} · ${formatBytes(done)} / ${formatBytes(total)}` : `${completed}/${totalActions}`;
+                        updateProgress(completed + weightStart + ratio * weightSpan, totalActions, `[${currentStage}] ${actionPath}`, 'items', detail);
+                    },
+                };
+            };
+            for (let index = 0; index < totalActions; index += 1) {
                 const action = plan.actions[index];
                 if (model.abortRequested) return finish('aborted', []);
-                updateProgress(completed, plan.actions.length, action.path);
+                const actionPath = action.destinationPath || action.path || action.sourcePath || '';
+                if (!model.abortRequested) setStatus(t('syncing', { current: completed, total: totalActions }), 'info', 'sync');
+                updateProgress(completed, totalActions, `[${t(stageKeyForAction(action.type))}] ${actionPath}`);
                 const entry = entries[index];
                 const actionStartedMs = Date.now();
                 entry.startedAt = nowIso();
                 try {
+                    let capturedVersion = false;
                     if (action.type === 'copy' || action.type === 'rename') {
+                        const captureHooks = makeTransferHooks('stageVersionCapture', actionPath, 0, 0.5);
                         const version = await VersionStore.capture({
                             action,
                             handles: context.handles,
                             runId: plan.id,
                             direction: context.direction,
+                            onProgress: captureHooks.onProgress,
+                            onActivity: captureHooks.onActivity,
+                            onStage: captureHooks.onStage,
                         });
                         if (version) {
+                            capturedVersion = true;
                             entry.versionId = version.id;
                             entry.versionPath = version.storedPath;
                         }
                     }
-                    if (action.type === 'copy') await FileAdapter.copy(action, context.handles);
-                    else if (action.type === 'rename') await FileAdapter.rename(action, context.handles);
-                    else if (action.type === 'trash') await FileAdapter.moveToTrash(action, context.handles, plan.stamp);
-                    else if (action.type === 'create-directory') await FileAdapter.createDirectory(action, context.handles);
-                    else if (action.type === 'trash-directory') await FileAdapter.moveDirectoryToTrash(action, context.handles, plan.stamp);
+                    const weightStart = capturedVersion ? 0.5 : 0;
+                    const weightSpan = capturedVersion ? 0.5 : 1;
+                    if (action.type === 'copy') await FileAdapter.copy(action, context.handles, makeTransferHooks('stageCopy', actionPath, weightStart, weightSpan));
+                    else if (action.type === 'rename') await FileAdapter.rename(action, context.handles, makeTransferHooks('stageRename', actionPath, weightStart, weightSpan));
+                    else if (action.type === 'trash') await FileAdapter.moveToTrash(action, context.handles, plan.stamp, makeTransferHooks('stageTrash', actionPath, 0, 1));
+                    else if (action.type === 'create-directory') await FileAdapter.createDirectory(action, context.handles, { onActivity: (activityContext) => watchdog.activity(activityContext) });
+                    else if (action.type === 'trash-directory') await FileAdapter.moveDirectoryToTrash(action, context.handles, plan.stamp, { onActivity: (activityContext) => watchdog.activity(activityContext) });
                 } catch (error) {
                     entry.endedAt = nowIso();
                     entry.durationMs = Date.now() - actionStartedMs;
                     entry.status = 'failed';
                     entry.error = safeMessage(error);
-                    return finish('failed', [entry.error]);
+                    return finish('failed', [entry.error], error);
                 }
                 entry.endedAt = nowIso();
                 entry.durationMs = Date.now() - actionStartedMs;
                 entry.status = 'success';
                 completed += 1;
-                context.profile.lastCheckpoint = { planId: plan.id, completed, total: plan.actions.length, updatedAt: nowIso() };
-                StateStore.save(context.state);
+                context.profile.lastCheckpoint = { planId: plan.id, completed, total: totalActions, updatedAt: nowIso() };
+                if (completed % CHECKPOINT_SAVE_INTERVAL_ACTIONS === 0 || Date.now() - lastCheckpointSave >= CHECKPOINT_SAVE_INTERVAL_MS) {
+                    try { StateStore.save(context.state); } catch { /* Final save persists state */ }
+                    lastCheckpointSave = Date.now();
+                }
             }
-            updateProgress(completed, plan.actions.length, '');
+            updateProgress(completed, totalActions, '');
             return finish('success', []);
         };
         return Object.freeze({ run });
@@ -3428,13 +3862,28 @@
             let scanFailures = [];
             model.abortRequested = false;
             setPhase('comparing'); setStatus(t('comparing'), 'info', 'compare'); elements.progress.dataset.visible = 'false';
+            OperationWatchdog.start('compare');
             try {
                 const excludes = normalizeExcludes(elements.excludes.value);
+                const scanCounts = { source: 0, target: 0 };
+                const makeScanOptions = (side) => ({
+                    isCancelled: () => model.abortRequested,
+                    onActivity: (context) => OperationWatchdog.activity(context),
+                    onProgress: ({ visited, path }) => {
+                        scanCounts[side] = visited;
+                        const totalVisited = scanCounts.source + scanCounts.target;
+                        elements.progress.dataset.visible = 'true';
+                        lastProgressLabel = path ? `[${t('stageScan')}] ${path}` : t('stageScan');
+                        elements.progressText.textContent = lastProgressLabel;
+                        elements.progressPercent.textContent = t('scanProgress', { count: totalVisited });
+                    },
+                });
                 const scans = await Promise.allSettled([
-                    FileAdapter.scan(model.source, excludes, '', 'source'),
-                    FileAdapter.scan(model.target, excludes, '', 'target'),
+                    FileAdapter.scan(model.source, excludes, '', 'source', model.source.name, makeScanOptions('source')),
+                    FileAdapter.scan(model.target, excludes, '', 'target', model.target.name, makeScanOptions('target')),
                 ]);
                 scanFailures = scans.filter(result => result.status === 'rejected').map(result => result.reason);
+                if (model.abortRequested) throw new DOMException('Comparison stopped', 'AbortError');
                 if (scanFailures.length) throw scanFailures[0];
                 const [sourceScan, targetScan] = scans.map(result => result.value);
                 applyScans(sourceScan, targetScan);
@@ -3453,8 +3902,8 @@
                         if (source.size !== target.size) contentEquality.set(path, false);
                         else {
                             const equal = await FileAdapter.compareContent(source, target, (current) => {
-                                updateProgress(completedBytes + current, totalBytes, path, 'bytes');
-                            }, () => model.abortRequested);
+                                updateProgress(completedBytes + current, totalBytes, `[${t('stageCompareBytes')}] ${path}`, 'bytes');
+                            }, () => model.abortRequested, 'compare-content', (context) => OperationWatchdog.activity(context));
                             contentEquality.set(path, equal);
                             completedBytes += source.size * 2;
                         }
@@ -3462,8 +3911,18 @@
                 }
                 const planOptions = { source: model.sourceFiles, target: model.targetFiles, manifest: model.profile.manifest, sourceDirectories: model.sourceDirectories, targetDirectories: model.targetDirectories, directoryManifest: model.profile.directoryManifest, trustedManifest: model.trustedProfile, direction: elements.direction.value, conflictPolicy: elements.policy.value, contentEquality, stamp: runStamp() };
                 const initialPlan = SyncPlanner.plan(planOptions);
-                const renameMatches = await FileAdapter.verifyRenameMatches(initialPlan.actions, { source: model.sourceFiles, target: model.targetFiles }, () => model.abortRequested);
+                const renameMatches = await FileAdapter.verifyRenameMatches(
+                    initialPlan.actions,
+                    { source: model.sourceFiles, target: model.targetFiles },
+                    () => model.abortRequested,
+                    (current, total, path) => {
+                        if (total > 0) updateProgress(current, total, `[${t('stageRenameCheck')}] ${path}`, 'bytes');
+                    },
+                    (context) => OperationWatchdog.activity(context),
+                );
                 model.plan = renameMatches.size ? SyncPlanner.plan({ ...planOptions, renameMatches }) : initialPlan;
+                model.comparisonDiagnostic = null;
+                $('#btnDownloadDiagnostic').disabled = true;
                 renderRows();
                 setPhase(model.plan.actions.length ? 'planned' : 'ready');
                 setStatus(t(model.plan.actions.length ? 'compareDone' : 'compareNone', { count: model.plan.actions.length }), model.plan.summary.conflicts ? 'warning' : 'success', model.plan.summary.conflicts ? 'alert' : 'check');
@@ -3471,51 +3930,101 @@
             } catch (error) {
                 model.plan = null;
                 if (error?.name === 'AbortError' && model.abortRequested) {
+                    model.comparisonDiagnostic = null;
+                    $('#btnDownloadDiagnostic').disabled = true;
                     elements.progress.dataset.visible = 'false'; setPhase('ready'); setStatus(t('compareStopped'), 'warning', 'stop'); addLog(t('compareStopped'));
                 } else {
                     const errors = (scanFailures.length ? scanFailures : [error]).map(diagnosticFailure);
                     model.comparisonDiagnostic = {
-                        schemaVersion: 1, version: DEBUG_VERSION, status: 'failed', startedAt, endedAt: nowIso(),
+                        schemaVersion: 1, version: DEBUG_VERSION, status: 'failed', phase: 'compare', startedAt, endedAt: nowIso(),
                         browser: { userAgent: navigator.userAgent, language: navigator.language },
                         comparisonMode: elements.comparison.value, direction: elements.direction.value,
                         excludes: normalizeExcludes(elements.excludes.value), errors,
                         note: 'Paths are relative to selected roots. Filename observations are not proof of the cause. File contents are not included.',
                     };
                     $('#btnDownloadDiagnostic').disabled = false;
-                    const detail = errors.map(failure => {
-                        const recovery = filenameRecovery(failure);
-                        return `[${failure.side || '?'} · ${failure.stage}/${failure.operation} · ${JSON.stringify(failure.path ?? '')}] ${failure.name}: ${failure.message}${recovery ? `\n${recovery}` : ''}`;
-                    }).join('\n');
+                    const detail = formatDiagnosticDetail(errors);
                     setPhase('error'); setStatus(t('compareFailed', { message: detail }), 'danger', 'alert'); addLog(t('compareFailed', { message: detail }));
                 }
-            } finally { model.abortRequested = false; renderControls(); }
+            } finally { OperationWatchdog.stop(); model.abortRequested = false; renderControls(); }
         };
         const sync = async () => {
             if (!model.plan?.actions.length || !model.profile) return;
+            model.comparisonDiagnostic = null;
+            $('#btnDownloadDiagnostic').disabled = true;
+            const startedAt = nowIso();
             const plan = model.plan; model.abortRequested = false; setPhase('syncing'); setStatus(t('syncing', { current: 0, total: plan.actions.length }), 'info', 'sync'); updateProgress(0, plan.actions.length);
+            OperationWatchdog.start('sync');
             try {
-                const result = await SyncExecutor.run(plan, { handles: { source: model.source, target: model.target }, profile: model.profile, state: model.state, direction: elements.direction.value });
+                const result = await SyncExecutor.run(plan, { handles: { source: model.source, target: model.target }, profile: model.profile, state: model.state, direction: elements.direction.value, watchdog: OperationWatchdog });
                 await RunLogStore.put(result.runLog);
                 const excludes = normalizeExcludes(elements.excludes.value);
-                const [sourceScan, targetScan] = await Promise.all([
-                    FileAdapter.scan(model.source, excludes),
-                    FileAdapter.scan(model.target, excludes),
+                const scanCounts = { source: 0, target: 0 };
+                const makeScanOptions = (side) => ({
+                    stage: 'sync-rescan',
+                    onActivity: (context) => OperationWatchdog.activity(context),
+                    onProgress: ({ visited, path }) => {
+                        scanCounts[side] = visited;
+                        elements.progress.dataset.visible = 'true';
+                        lastProgressLabel = path ? `[${t('stageSyncVerify')}] ${path}` : t('stageSyncVerify');
+                        elements.progressText.textContent = lastProgressLabel;
+                        elements.progressPercent.textContent = t('scanProgress', { count: scanCounts.source + scanCounts.target });
+                    },
+                });
+                elements.progress.dataset.visible = 'true';
+                elements.progressText.textContent = t('stageSyncVerify');
+                const scans = await Promise.allSettled([
+                    FileAdapter.scan(model.source, excludes, '', 'source', model.source.name, makeScanOptions('source')),
+                    FileAdapter.scan(model.target, excludes, '', 'target', model.target.name, makeScanOptions('target')),
                 ]);
-                applyScans(sourceScan, targetScan);
-                model.profile.manifest = buildManifest(model.sourceFiles, model.targetFiles);
-                model.profile.directoryManifest = buildDirectoryManifest(model.sourceDirectories, model.targetDirectories);
+                const rescanFailures = scans.filter(item => item.status === 'rejected').map(item => item.reason);
+                if (!rescanFailures.length) {
+                    const [sourceScan, targetScan] = scans.map(item => item.value);
+                    applyScans(sourceScan, targetScan);
+                    model.profile.manifest = buildManifest(model.sourceFiles, model.targetFiles);
+                    model.profile.directoryManifest = buildDirectoryManifest(model.sourceDirectories, model.targetDirectories);
+                }
                 if (result.status !== 'failed') delete model.profile.lastCheckpoint;
                 const history = { time: new Date(result.runLog.startedAt).toLocaleString(language()), logId: result.runLog.id, startedAt: result.runLog.startedAt, endedAt: result.runLog.endedAt, durationMs: result.runLog.durationMs, direction: result.runLog.direction, filesCount: result.completed, totalFiles: result.total, status: result.status };
                 model.profile.history.unshift(history); model.profile.history = model.profile.history.slice(0, MAX_PROFILE_HISTORY); model.state.globalHistory.unshift(history); model.state.globalHistory = model.state.globalHistory.slice(0, MAX_GLOBAL_HISTORY); StateStore.save(model.state);
                 await RunLogStore.prune(model.state.globalHistory.map((item) => item.logId).filter(Boolean));
                 model.plan = null; renderHistory(); renderRows();
-                if (result.status === 'aborted') { setPhase('aborted'); setStatus(t('syncAborted', { count: result.completed }), 'warning', 'stop'); }
-                else if (result.status === 'failed') { setPhase('error'); setStatus(t('syncFailed', { message: result.errors[0] || 'Unknown error' }), 'danger', 'alert'); }
-                else { setPhase('success'); setStatus(t('syncDone', { count: result.completed }), 'success', 'check'); }
+                const diagnosticSources = [...(result.failedError ? [result.failedError] : []), ...rescanFailures];
+                if (result.status === 'failed' || rescanFailures.length) {
+                    const diagnosticErrors = (diagnosticSources.length ? diagnosticSources : [new Error(result.errors[0] || 'Unknown error')]).map(diagnosticFailure);
+                    model.comparisonDiagnostic = {
+                        schemaVersion: 1, version: DEBUG_VERSION, status: 'failed', phase: 'sync', startedAt, endedAt: nowIso(),
+                        browser: { userAgent: navigator.userAgent, language: navigator.language },
+                        comparisonMode: elements.comparison.value, direction: elements.direction.value,
+                        excludes: normalizeExcludes(elements.excludes.value), errors: diagnosticErrors,
+                        note: 'Paths are relative to selected roots. Filename observations are not proof of the cause. File contents are not included.',
+                    };
+                    $('#btnDownloadDiagnostic').disabled = false;
+                    const detail = formatDiagnosticDetail(diagnosticErrors);
+                    setPhase('error'); setStatus(t('syncFailed', { message: detail }), 'danger', 'alert');
+                } else if (result.status === 'aborted') {
+                    model.comparisonDiagnostic = null;
+                    $('#btnDownloadDiagnostic').disabled = true;
+                    setPhase('aborted'); setStatus(t('syncAborted', { count: result.completed }), 'warning', 'stop');
+                } else {
+                    model.comparisonDiagnostic = null;
+                    $('#btnDownloadDiagnostic').disabled = true;
+                    setPhase('success'); setStatus(t('syncDone', { count: result.completed }), 'success', 'check');
+                }
                 addLog(elements.statusText.textContent);
             } catch (error) {
-                setPhase('error'); setStatus(t('syncFailed', { message: safeMessage(error) }), 'danger', 'alert'); addLog(t('syncFailed', { message: safeMessage(error) }));
-            } finally { model.abortRequested = false; renderControls(); }
+                const diagnosticErrors = [diagnosticFailure(error)];
+                model.comparisonDiagnostic = {
+                    schemaVersion: 1, version: DEBUG_VERSION, status: 'failed', phase: 'sync', startedAt, endedAt: nowIso(),
+                    browser: { userAgent: navigator.userAgent, language: navigator.language },
+                    comparisonMode: elements.comparison.value, direction: elements.direction.value,
+                    excludes: normalizeExcludes(elements.excludes.value), errors: diagnosticErrors,
+                    note: 'Paths are relative to selected roots. Filename observations are not proof of the cause. File contents are not included.',
+                };
+                $('#btnDownloadDiagnostic').disabled = false;
+                const detail = formatDiagnosticDetail(diagnosticErrors);
+                setPhase('error'); setStatus(t('syncFailed', { message: detail }), 'danger', 'alert'); addLog(t('syncFailed', { message: detail }));
+            } finally { OperationWatchdog.stop(); model.abortRequested = false; renderControls(); }
         };
         const abort = () => {
             if (model.phase === 'comparing') { model.abortRequested = true; setStatus(t('compareStopping'), 'warning', 'stop'); renderControls(); }
@@ -4359,6 +4868,7 @@
         VersionStore,
         connectStoredProfile: (profileId, requestPermission) => Controller.connectStoredProfile(profileId, { requestPermission }),
         executeCurrentPlan: () => Controller.sync(),
+        setWatchdogThresholds: (options) => OperationWatchdog.setThresholds(options),
         getModel: () => ({ phase: model.phase, versionBusy: model.versionBusy, appOperation: model.appOperation, trustedProfile: model.trustedProfile, profileId: model.profile?.id || null, profileConnectionPending: model.profileConnectionPending, plan: model.plan ? cloneJson({ id: model.plan.id, actions: model.plan.actions, summary: model.plan.summary }) : null }),
     });
 

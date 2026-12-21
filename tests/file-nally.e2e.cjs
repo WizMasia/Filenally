@@ -296,7 +296,7 @@ async function planRename(page, { control = '#dirBoth', owner = 'target', native
 
 async function main() {
   const { server, url, devUrl } = await startServer();
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({ channel: 'chrome', headless: true }).catch(() => chromium.launch({ headless: true }));
   const tests = [];
   const add = (name, run) => {
     if (!NAME_FILTER || NAME_FILTER.test(name)) tests.push({ name, run });
@@ -4850,7 +4850,7 @@ async function main() {
       background: getComputedStyle(document.body).backgroundColor,
       errors: window.__testUnhandledErrors || [],
     }));
-    assert.equal(result.version, 'Beta v0.15.3');
+    assert.equal(result.version, 'Beta v0.15.4');
     assert.equal(result.background, 'rgb(244, 246, 250)');
     assert.deepEqual(result.errors, []);
   });
@@ -6830,9 +6830,238 @@ async function main() {
     assert.match(await page.locator('#syncStatus').innerText(), /비교가 중지|comparison stopped/i);
   });
 
+  add('large file sync streams writes in 4 MiB chunks with byte progress and version capture', async ({ page }) => {
+    await page.locator('#dirOne').click();
+    const contentSize = (4 * 1024 * 1024) + 123;
+    await mountPair(page, {
+      source: { 'video.bin': { contentSize, lastModified: 300 } },
+      target: { 'video.bin': { content: 'old-contents', lastModified: 100 } },
+    });
+    await compare(page);
+    await page.evaluate(() => {
+      window.__progressTexts = [];
+      const observer = new MutationObserver(() => {
+        const text = document.querySelector('#progressPercentText')?.textContent || '';
+        if (text) window.__progressTexts.push(text);
+      });
+      observer.observe(document.querySelector('#progressPercentText'), { childList: true, characterData: true, subtree: true });
+    });
+    await executeCurrentPlan(page);
+    await page.waitForFunction(() => window.FileNallyTest.getModel().phase === 'success');
+    const info = await page.evaluate(async () => {
+      const targetHandle = window.__mockPair.target.entries.get('video.bin');
+      const index = JSON.parse((await window.__mockPair.target.entries.get('.filenally').entries.get('index.json').getFile()).text ? await (await window.__mockPair.target.entries.get('.filenally').entries.get('index.json').getFile()).text() : '{}');
+      const versionRecord = index.versions[0];
+      const versionParts = versionRecord.storedPath.split('/');
+      let dir = window.__mockPair.target.entries.get('.filenally');
+      const name = versionParts.pop();
+      for (const part of versionParts) dir = dir.entries.get(part);
+      const versionHandle = dir.entries.get(name);
+      return {
+        targetLen: targetHandle.content.length,
+        writeCallCount: targetHandle.writeCallCount || 0,
+        versionContent: versionHandle.content,
+        progressTexts: window.__progressTexts,
+      };
+    });
+    assert.equal(info.targetLen, contentSize);
+    assert.equal(info.writeCallCount > 1, true, 'expected chunked sequential writes for > 4 MiB file');
+    assert.equal(info.versionContent, 'old-contents');
+    assert.equal(info.progressTexts.some((text) => /MB|KB/.test(text)), true, 'expected byte progress updates during large file sync');
+  });
+
+  add('large file rename detection reports byte progress and completes rename', async ({ page }) => {
+    const contentSize = (4 * 1024 * 1024) + 17;
+    await mountPair(page, {
+      source: { 'original.bin': { contentSize, lastModified: 100 } },
+      target: { 'original.bin': { contentSize, lastModified: 100 } },
+    });
+    await compare(page);
+    await executeCurrentPlan(page);
+    await page.evaluate(() => {
+      const source = window.__mockPair.source;
+      const originalFile = source.entries.get('original.bin');
+      source.entries.delete('original.bin');
+      originalFile.name = 'renamed.bin';
+      source.entries.set('renamed.bin', originalFile);
+      window.__renameProgressSeen = false;
+      const observer = new MutationObserver(() => {
+        const text = document.querySelector('#currentFileText')?.textContent || '';
+        if (text.includes('이름 변경 후보 확인') || text.includes('Checking rename candidates')) {
+          window.__renameProgressSeen = true;
+        }
+      });
+      observer.observe(document.querySelector('#currentFileText'), { childList: true, characterData: true, subtree: true });
+    });
+    await compare(page);
+    const plan = await page.evaluate(() => window.FileNallyTest.getModel().plan);
+    assert.equal(plan.actions.some((action) => action.type === 'rename' && action.oldPath === 'original.bin' && action.destinationPath === 'renamed.bin'), true);
+    assert.equal(await page.evaluate(() => window.__renameProgressSeen), true);
+  });
+
+  add('rename detection handles many 0-byte deleted and added files in linear time', async ({ page }) => {
+    const initial = {};
+    for (let i = 0; i < 40; i += 1) initial[`old-${i}.txt`] = { content: '', lastModified: 100 + i };
+    await mountPair(page, { source: initial, target: initial });
+    await compare(page);
+    await executeCurrentPlan(page);
+    await page.evaluate(() => {
+      const source = window.__mockPair.source;
+      const target = window.__mockPair.target;
+      source.entries.clear();
+      for (let i = 0; i < 40; i += 1) {
+        window.__setMockFile('source', `new-${i}.txt`, { content: '', lastModified: 500 + i });
+      }
+      window.__emptyGetFileCalls = 0;
+      for (const dir of [source, target]) {
+        for (const entry of dir.entries.values()) {
+          if (entry.kind !== 'file') continue;
+          const orig = entry.getFile.bind(entry);
+          entry.getFile = async () => {
+            window.__emptyGetFileCalls += 1;
+            return orig();
+          };
+        }
+      }
+    });
+    await compare(page);
+    const result = await page.evaluate(() => ({
+      renames: window.FileNallyTest.getModel().plan.actions.filter((a) => a.type === 'rename').length,
+      getFileCalls: window.__emptyGetFileCalls,
+    }));
+    assert.equal(result.renames, 0);
+    // 80 during scan + 80 during linear 0-byte bucket check (far below 3200 quadratic calls)
+    assert.equal(result.getFileCalls <= 200, true, `expected linear getFile calls, got ${result.getFileCalls}`);
+  });
+
+  add('safe stop cancels during folder scanning without creating a plan', async ({ page }) => {
+    const source = {};
+    for (let i = 0; i < 15; i += 1) source[`item-${i}.txt`] = { content: `data-${i}`, lastModified: 100 + i };
+    await mountPair(page, { source, target: {}, sourceScanDelay: 40 });
+    await page.locator('#btnCompare').click();
+    await page.waitForFunction(() => window.FileNallyTest.getModel().phase === 'comparing');
+    await page.waitForTimeout(80);
+    await page.locator('#btnAbort').click();
+    await page.waitForFunction(() => window.FileNallyTest.getModel().phase === 'ready');
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getModel().plan), null);
+    assert.match(await page.locator('#syncStatus').innerText(), /비교가 중지|comparison stopped/i);
+  });
+
+  add('conflict rename policy keeps long Korean UTF-8 filenames within 240 bytes and units', async ({ page }) => {
+    await page.locator('#conflictPolicy').selectOption('rename');
+    const longKoreanName = `${'가'.repeat(80)}.txt`;
+    await mountPair(page, {
+      source: { [longKoreanName]: { content: 'source version', lastModified: 300 } },
+      target: { [longKoreanName]: { content: 'target version', lastModified: 200 } },
+    });
+    await compare(page);
+    const conflictActions = await page.evaluate(() =>
+      window.FileNallyTest.getModel().plan.actions.filter((action) => action.type === 'copy'));
+    assert.equal(conflictActions.length, 2);
+    const encoder = new TextEncoder();
+    for (const action of conflictActions) {
+      const destName = action.destinationPath.split('/').at(-1);
+      assert.equal(destName.length <= 240, true, `UTF-16 length exceeded: ${destName.length}`);
+      assert.equal(encoder.encode(destName).length <= 240, true, `UTF-8 byte length exceeded: ${encoder.encode(destName).length}`);
+      assert.match(destName, /\.conflict-(source|target)-.*\.txt$/);
+    }
+    await executeCurrentPlan(page);
+    await page.waitForFunction(() => window.FileNallyTest.getModel().phase === 'success');
+  });
+
+  add('sync write failure records diagnostic JSON and UTF-8 filename recovery guidance', async ({ page }) => {
+    await page.locator('#dirOne').click();
+    const longKoreanName = `${'한글'.repeat(41)}.txt`;
+    await mountPair(page, {
+      source: { [longKoreanName]: { content: 'new content', lastModified: 300 } },
+      target: { [longKoreanName]: { content: 'old content', lastModified: 100 } },
+    });
+    await compare(page);
+    await page.evaluate((name) => window.__setMockFailure({ operation: 'write', name, occurrence: 2 }), longKoreanName);
+    await executeCurrentPlan(page);
+    await page.waitForFunction(() => window.FileNallyTest.getModel().phase === 'error');
+    assert.equal(await page.locator('#btnDownloadDiagnostic').isDisabled(), false);
+    const pending = page.waitForEvent('download');
+    await page.locator('#btnDownloadDiagnostic').click();
+    const report = JSON.parse(await downloadText(await pending));
+    assert.equal(report.status, 'failed');
+    assert.equal(report.phase, 'sync');
+    assert.equal(report.errors[0].stage, 'sync-copy');
+    assert.equal(report.errors[0].operation, 'write');
+    assert.equal(report.errors[0].segments.at(-1).longName, false);
+    assert.equal(report.errors[0].segments.at(-1).longUtf8Name, true);
+    assert.match(await page.locator('#logBox').innerText(), /UTF-8 바이트|UTF-8 byte/i);
+    assert.match(await page.locator('#historyBody').innerText(), /실패|Failed/);
+    const checkpoint = await page.evaluate(() => {
+      const state = JSON.parse(localStorage.getItem('smart_sync_state'));
+      return state.profiles[state.activeProfileId].lastCheckpoint;
+    });
+    assert.equal(checkpoint, undefined); // failed on first action, so 0 completed
+  });
+
+  add('operation watchdog detects stalled writes, exposes diagnostic JSON, and clears after recovery', async ({ page }) => {
+    await page.locator('#conflictPolicy').selectOption('source-overwrite');
+    await mountPair(page, {
+      source: { 'slow.txt': { content: 'updated', lastModified: 300 } },
+      target: { 'slow.txt': { content: 'old', lastModified: 100, writeDelay: 250 } },
+    });
+    await compare(page);
+    await page.evaluate(() => window.FileNallyTest.setWatchdogThresholds({ noticeMs: 40, warnMs: 90 }));
+    await page.locator('#btnSync').click();
+    await page.waitForFunction(() => !document.querySelector('#btnDownloadDiagnostic').disabled);
+    assert.match(await page.locator('#logBox').innerText(), /지연 감지|Slow operation/i);
+    const pending = page.waitForEvent('download');
+    await page.locator('#btnDownloadDiagnostic').click();
+    const report = JSON.parse(await downloadText(await pending));
+    assert.equal(report.status, 'stalled');
+    assert.equal(report.phase, 'sync');
+    assert.equal(report.errors[0].path, 'slow.txt');
+    assert.equal(report.errors[0].operation, 'write');
+    await page.waitForFunction(() => window.FileNallyTest.getModel().phase === 'success');
+    assert.equal(await page.locator('#btnDownloadDiagnostic').isDisabled(), true);
+  });
+
+  add('rename fallback preserves file when source and destination resolve to the same entry', async ({ page }) => {
+    await mountPair(page, {
+      source: { 'Report.txt': { content: 'same', lastModified: 100 } },
+      target: { 'Report.txt': { content: 'same', lastModified: 100 } },
+    });
+    await compare(page);
+    await executeCurrentPlan(page);
+    await page.evaluate(() => {
+      const source = window.__mockPair.source;
+      const target = window.__mockPair.target;
+      const srcFile = source.entries.get('Report.txt');
+      source.entries.delete('Report.txt');
+      srcFile.name = 'report.txt';
+      source.entries.set('report.txt', srcFile);
+      const tgtFile = target.entries.get('Report.txt');
+      const origGetFileHandle = target.getFileHandle.bind(target);
+      window.__removeEntryCalled = false;
+      const origRemoveEntry = target.removeEntry.bind(target);
+      target.removeEntry = async (name, opts) => {
+        window.__removeEntryCalled = true;
+        return origRemoveEntry(name, opts);
+      };
+      target.getFileHandle = async (name, opts) => {
+        if (name === 'report.txt' && opts?.create) return tgtFile;
+        return origGetFileHandle(name, opts);
+      };
+    });
+    await compare(page);
+    await executeCurrentPlan(page);
+    await page.waitForFunction(() => window.FileNallyTest.getModel().phase === 'success');
+    const result = await page.evaluate(() => ({
+      removeEntryCalled: window.__removeEntryCalled,
+      content: window.__mockPair.target.entries.get('Report.txt')?.content,
+    }));
+    assert.equal(result.removeEntryCalled, false);
+    assert.equal(result.content, 'same');
+  });
+
   const results = [];
   for (const test of tests) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'ko-KR' });
     const page = await context.newPage();
     await installMockFileSystem(page);
     await page.goto(url);
