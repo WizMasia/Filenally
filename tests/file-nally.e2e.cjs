@@ -4850,7 +4850,7 @@ async function main() {
       background: getComputedStyle(document.body).backgroundColor,
       errors: window.__testUnhandledErrors || [],
     }));
-    assert.equal(result.version, 'Beta v0.15.5');
+    assert.equal(result.version, 'Beta v0.16.0');
     assert.equal(result.background, 'rgb(244, 246, 250)');
     assert.deepEqual(result.errors, []);
   });
@@ -7184,6 +7184,212 @@ async function main() {
     }));
     assert.equal(sampleResult.hasRename, true);
     assert.equal(sampleResult.srcBytes > 0, true);
+  });
+
+  const advanceAutoSync = async (page, ms) => {
+    await page.clock.fastForward(ms);
+    await page.waitForFunction(() => !window.FileNallyTest.getAutoSyncState().running && !window.FileNallyTest.getModel().appOperation);
+  };
+
+  add('auto-sync is off by default and runs ~5m, ~10m, and ~1h cycles with backups and trash', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-22T05:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-12-22T05:00:00Z'));
+    await page.locator('#dirOne').click();
+    await mountPair(page, {
+      source: {
+        'doc.txt': { content: 'v1', lastModified: 100 },
+        'gone.txt': { content: 'keep-me', lastModified: 100 },
+      },
+      target: {
+        'doc.txt': { content: 'v1', lastModified: 100 },
+        'gone.txt': { content: 'keep-me', lastModified: 100 },
+      },
+    });
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().active), false);
+    assert.equal(await page.locator('#btnAutoSync').getAttribute('aria-pressed'), 'false');
+    await compare(page);
+    await executeCurrentPlan(page);
+
+    // 5-minute interval: modify one file and delete another before next cycle.
+    await page.locator('#autoSyncInterval').selectOption('300000');
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await page.evaluate(() => {
+      window.__setMockFile('source', 'doc.txt', { content: 'v2', lastModified: 200 });
+      window.__deleteMockEntry('source', 'gone.txt');
+    });
+    await advanceAutoSync(page, 299999);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().cycleCount), 0);
+    await advanceAutoSync(page, 1);
+    const after5m = await page.evaluate(async () => {
+      const snap = await window.__snapshotMockPair();
+      return {
+        state: window.FileNallyTest.getAutoSyncState(),
+        doc: snap.target['doc.txt']?.content,
+        gone: snap.target['gone.txt'],
+        hasVersion: Boolean(snap.target['.filenally']?.['index.json']),
+        trashRuns: Object.keys(snap.target['.trash'] || {}).length,
+      };
+    });
+    assert.equal(after5m.state.active, true);
+    assert.equal(after5m.state.cycleCount, 1);
+    assert.equal(after5m.doc, 'v2');
+    assert.equal(after5m.gone, undefined);
+    assert.equal(after5m.hasVersion, true);
+    assert.equal(after5m.trashRuns, 1);
+
+    // Stop, switch to 10m interval, confirm it does not fire at 5m and fires at 10m.
+    await page.locator('#btnAutoSync').click();
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().stopReason), 'user');
+    await page.locator('#autoSyncInterval').selectOption('600000');
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await page.evaluate(() => window.__setMockFile('source', 'doc.txt', { content: 'v3', lastModified: 300 }));
+    await advanceAutoSync(page, 300000);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().cycleCount), 1);
+    assert.equal((await snapshotMockPair(page)).target['doc.txt'].content, 'v2');
+    await advanceAutoSync(page, 300000);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().cycleCount), 2);
+    assert.equal((await snapshotMockPair(page)).target['doc.txt'].content, 'v3');
+
+    // Stop, switch to 1h interval, confirm it waits a full hour.
+    await page.locator('#btnAutoSync').click();
+    await page.locator('#autoSyncInterval').selectOption('3600000');
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await page.evaluate(() => window.__setMockFile('source', 'doc.txt', { content: 'v4', lastModified: 400 }));
+    await advanceAutoSync(page, 3599999);
+    assert.equal((await snapshotMockPair(page)).target['doc.txt'].content, 'v3');
+    await advanceAutoSync(page, 1);
+    assert.equal((await snapshotMockPair(page)).target['doc.txt'].content, 'v4');
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().cycleCount), 3);
+  });
+
+  add('auto-sync skips overlapping busy cycles and runs once after sleep wakeup', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-22T05:00:00Z') });
+    await page.locator('#dirOne').click();
+    await mountPair(page, {
+      source: { 'note.txt': { content: 'initial', lastModified: 100 } },
+      target: { 'note.txt': { content: 'initial', lastModified: 100 } },
+    });
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+
+    // Open Version Manager to simulate active competing operation.
+    await page.locator('#btnVersions').click();
+    await page.waitForFunction(() => window.FileNallyTest.getModel().versionBusy);
+    await page.evaluate(() => window.__setMockFile('source', 'note.txt', { content: 'edited', lastModified: 200 }));
+    await advanceAutoSync(page, 300000);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().cycleCount), 0);
+    assert.equal((await snapshotMockPair(page)).target['note.txt'].content, 'initial');
+    assert.match(await page.locator('#logBox').innerText(), /건너뛰|Skipped/i);
+    await page.locator('#btnCloseVersions').click();
+    await page.waitForFunction(() => !window.FileNallyTest.getModel().versionBusy);
+
+    // Simulate 3 hours of sleep/wakeup: must run exactly once, never replay 36 missed cycles.
+    await advanceAutoSync(page, 3 * 60 * 60 * 1000);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const afterWake = await page.evaluate(() => window.FileNallyTest.getAutoSyncState());
+    assert.equal(afterWake.active, true);
+    assert.equal(afterWake.cycleCount, 1);
+    assert.equal((await snapshotMockPair(page)).target['note.txt'].content, 'edited');
+  });
+
+  add('auto-sync stops with reason on folder change, settings change, permission expiry, conflict, and error', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-22T05:00:00Z') });
+    await mountPair(page, {
+      source: { 'a.txt': { content: 'same', lastModified: 100 } },
+      target: { 'a.txt': { content: 'same', lastModified: 100 } },
+    });
+
+    // 1. Settings change
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await page.locator('#conflictPolicy').selectOption('skip');
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().stopReason), 'settings-changed');
+    assert.match(await page.locator('#autoSyncStatus').innerText(), /설정.*변경|settings changed/i);
+
+    // 2. Folder swap
+    await page.locator('#conflictPolicy').selectOption('latest');
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await page.locator('#btnSwapFolders').click();
+    await page.waitForFunction(() => !window.FileNallyTest.getModel().appOperation);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().stopReason), 'folder-changed');
+    assert.match(await page.locator('#autoSyncStatus').innerText(), /폴더.*변경|folder pair changed/i);
+
+    // 3. Permission expiry (must NOT call requestPermission)
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await page.evaluate(() => {
+      window.__permissionCalls.length = 0;
+      window.__setMockPermission('source', { state: 'prompt' });
+    });
+    await advanceAutoSync(page, 300000);
+    const permStop = await page.evaluate(() => ({
+      state: window.FileNallyTest.getAutoSyncState(),
+      requestCalls: window.__permissionCalls.filter((c) => c.method === 'request').length,
+    }));
+    assert.equal(permStop.state.active, false);
+    assert.equal(permStop.state.stopReason, 'permission');
+    assert.equal(permStop.requestCalls, 0);
+    assert.match(await page.locator('#autoSyncStatus').innerText(), /권한|permission/i);
+    await page.evaluate(() => window.__setMockPermission('source', { state: 'granted' }));
+
+    // 4. Unresolved conflict (same mtime, different size)
+    await page.evaluate(() => {
+      window.__setMockFile('source', 'a.txt', { content: 'source-long', lastModified: 200 });
+      window.__setMockFile('target', 'a.txt', { content: 'tgt', lastModified: 200 });
+    });
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await advanceAutoSync(page, 300000);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().stopReason), 'conflict');
+    assert.match(await page.locator('#autoSyncStatus').innerText(), /충돌|conflict/i);
+
+    // 5. Compare/sync error
+    await page.evaluate(() => {
+      window.__setMockFile('source', 'a.txt', { content: 'same', lastModified: 300 });
+      window.__setMockFile('target', 'a.txt', { content: 'same', lastModified: 300 });
+    });
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+    await page.evaluate(() => window.__setMockFailure({ operation: 'getFile', name: 'a.txt', occurrence: 1 }));
+    await advanceAutoSync(page, 300000);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().stopReason), 'error');
+    assert.match(await page.locator('#autoSyncStatus').innerText(), /오류|error/i);
+  });
+
+  add('auto-sync does not resume after reload and stays responsive in ko/en on mobile', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-22T05:00:00Z') });
+    await page.locator('#dirOne').click();
+    await mountPair(page, {
+      source: { 'memo.txt': { content: 'before', lastModified: 100 } },
+      target: { 'memo.txt': { content: 'before', lastModified: 100 } },
+    });
+    await page.locator('#autoSyncInterval').selectOption('600000');
+    await page.locator('#btnAutoSync').click();
+    await page.waitForFunction(() => window.FileNallyTest.getAutoSyncState().active);
+
+    // Mobile 375px overflow check in Korean and English
+    await page.setViewportSize({ width: 375, height: 900 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.locator('#btnLangEn').click();
+    assert.match(await page.locator('#autoSyncStatus').innerText(), /Auto-sync active/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    // Reload: interval preference stays, active state resets to false
+    await page.reload();
+    assert.equal(await page.locator('#autoSyncInterval').inputValue(), '600000');
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().active), false);
+    await mountPair(page, {
+      source: { 'memo.txt': { content: 'after', lastModified: 200 } },
+      target: { 'memo.txt': { content: 'before', lastModified: 100 } },
+    });
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().active), false);
+    await advanceAutoSync(page, 600000);
+    assert.equal(await page.evaluate(() => window.FileNallyTest.getAutoSyncState().cycleCount), 0);
+    assert.equal((await snapshotMockPair(page)).target['memo.txt'].content, 'before');
   });
 
   const results = [];

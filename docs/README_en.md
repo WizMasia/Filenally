@@ -1,6 +1,6 @@
 # File-nally
 
-**Beta v0.15.5** · [한국어 메인 설명서](../README.md)
+**Beta v0.16.0** · [한국어 메인 설명서](../README.md)
 
 Comparison diagnostics and filename recovery guidance: [Usage guide](DEBUG-COMPARISON.md)
 
@@ -18,6 +18,7 @@ File-nally is a self-contained browser application for comparing and synchronizi
 - Per-folder-pair identity checks that reject same or nested directories
 - Responsive Korean and English interface
 
+- Periodic auto-sync while tab is open — off by default, schedules fresh compare-and-sync runs every ~5m / ~10m / ~1h, and stops automatically on conflicts, errors, expired permissions, or folder/setting changes.
 - Large-file & filename sync resilience — streams writes in 4 MiB chunks with live byte and stage progress, detects stalled operations with downloadable sync diagnostic JSON, and bounds generated conflict/trash filenames within UTF-8 and UTF-16 limits.
 - Remove individual recent entries with the × button. Removal persists after reload and preserves files, bookmarks, and the currently selected folders.
 - Recent folders history and bookmarks (up to 5) — reuse saved directory handles. Selecting an item requests renewed permission when needed, and comparison is enabled only after both folders have read/write access.
@@ -88,6 +89,16 @@ Reverse synchronization makes Target authoritative and applies the same rules in
 Exact comparison is slower because it reads matching file contents completely, but it keeps only two chunks in memory at once. **Stop safely** can cancel it between chunk reads. File-nally does not expose hash algorithms or a persistent content-hash cache.
 
 In quick mode, full-byte rename verification runs only for candidates up to 64 MiB to avoid comparison stalls; larger candidates stay as safe copy + `.trash` with a live-log notice. Use **Sample** or **Exact** comparison to detect large renames.
+
+## Periodic auto-sync (while tab is open)
+
+While the app tab stays open, you can automatically re-compare and synchronize the selected folder pair roughly every 5 minutes, 10 minutes, or 1 hour.
+
+- **Off by default**: Select an interval and click **Start auto-sync**. Reloading or reopening the page never resumes automatic writes (only the selected interval preference is preserved).
+- **Existing safety guarantees**: Each cycle re-compares using the active direction, conflict policy, comparison mode, and exclusions, while preserving pre-overwrite version backups (`.filenally`) and `.trash` isolation.
+- **No overlap & single wakeup check**: The next check is scheduled only after the current cycle finishes, skipping busy cycles without overlapping. After sleep or background throttling, missed intervals are not replayed—at most one check runs.
+- **Automatic stop conditions**: Stops immediately with a visible reason on folder change/swap, settings change, JSON import, user stop/abort, expired permission, unresolved conflicts, or compare/sync errors.
+- **Limitations**: Does not run after closing the browser and does not guarantee exact timer precision. Background tab suspension/discarding or OS sleep can delay or stop execution.
 
 ## Deletion safety and `.trash`
 

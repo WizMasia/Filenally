@@ -126,6 +126,11 @@ Base unit: 4px.
 - Escape and an explicit close button dismiss the dialog, and focus returns to the header trigger.
 - The surface reuses the run-detail dialog tokens and responsive behavior; it introduces no custom animation.
 
+### Auto-sync bar
+- Sits directly above the primary action row in a subtle bordered container reusing existing panel, spacing, and status tokens.
+- Combines an approximate interval select (`~5m`, `~10m`, `~1h`), an explicit start/stop button exposing `aria-pressed`, and a polite live status line explaining tab-open/sleep limitations or the exact stop reason.
+- Starts off by default, never auto-resumes across reloads, and wraps cleanly on mobile viewports without horizontal overflow.
+
 ## 6. Motion & Interaction
 
 | Type | Duration | Easing | Usage |
