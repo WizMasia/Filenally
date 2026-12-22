@@ -1,6 +1,6 @@
 # File-nally
 
-**Beta v0.15.4** · [한국어 메인 설명서](../README.md)
+**Beta v0.15.5** · [한국어 메인 설명서](../README.md)
 
 Comparison diagnostics and filename recovery guidance: [Usage guide](DEBUG-COMPARISON.md)
 
@@ -82,11 +82,12 @@ Reverse synchronization makes Target authoritative and applies the same rules in
 | Mode | Behavior |
 |---|---|
 | **Quick comparison (default)** | Compares file size and modification time. Matching metadata is treated as equivalent. |
-| **Exact comparison** | Reads same-size files in 4 MiB chunks and compares every byte. It stops at the first difference and avoids copying identical content merely because modification times differ. |
+| **Sample comparison** | Compares head, middle, and tail 64 KiB windows (at most 192 KiB per file) for same-size files and rename checks. Much faster for large files, but edits solely outside the sampled windows may go undetected. |
+| **Exact comparison** | Pre-checks head, middle, and tail 64 KiB windows on files over 4 MiB to reject differing files immediately, then reads matching files in 4 MiB chunks for full byte-by-byte verification. |
 
-Exact comparison is slower because it reads file contents, but it keeps only two chunks in memory at once. **Stop safely** can cancel it between chunk reads. File-nally does not expose hash algorithms, partial-chunk fingerprints, or a persistent content-hash cache.
+Exact comparison is slower because it reads matching file contents completely, but it keeps only two chunks in memory at once. **Stop safely** can cancel it between chunk reads. File-nally does not expose hash algorithms or a persistent content-hash cache.
 
-Rename candidates are still compared byte-for-byte in quick mode to prevent false matches.
+In quick mode, full-byte rename verification runs only for candidates up to 64 MiB to avoid comparison stalls; larger candidates stay as safe copy + `.trash` with a live-log notice. Use **Sample** or **Exact** comparison to detect large renames.
 
 ## Deletion safety and `.trash`
 

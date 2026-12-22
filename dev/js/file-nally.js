@@ -1,7 +1,7 @@
 (() => {
     'use strict';
 
-    const DEBUG_VERSION = '0.15.4';
+    const DEBUG_VERSION = '0.15.5';
     const STORAGE_KEY = 'smart_sync_state';
     const SHOW_CHANGED_ONLY_KEY = 'file_nally_show_changed_only';
     const STATE_VERSION = 2;
@@ -14,6 +14,9 @@
     const MAX_GLOBAL_HISTORY = 100;
     const RUN_LOG_PAGE_SIZE = 100;
     const CONTENT_CHUNK_BYTES = 4 * 1024 * 1024;
+    const SAMPLE_CHUNK_BYTES = 64 * 1024;
+    const DEFAULT_RENAME_EXACT_MAX_BYTES = 64 * 1024 * 1024;
+    let renameExactMaxBytes = DEFAULT_RENAME_EXACT_MAX_BYTES;
     const YIELD_INTERVAL_MS = 32;
     const CHECKPOINT_SAVE_INTERVAL_ACTIONS = 25;
     const CHECKPOINT_SAVE_INTERVAL_MS = 1000;
@@ -40,7 +43,7 @@
             comparisonTitle: '버전 비교', comparisonDescription: '선택한 버전을 왼쪽에 두고 읽기 전용으로 비교합니다. 동기화 방향은 변경되지 않습니다.', comparisonTarget: '오른쪽 비교 대상', comparisonLeft: '왼쪽', comparisonRight: '오른쪽', comparisonChoose: '비교 대상을 선택하세요', comparisonRun: '비교', comparisonAgain: '다시 비교', comparisonStop: '비교 중지', comparisonStopping: '비교 중지 중…', comparisonStopped: '비교를 중지했습니다.', comparisonReady: '대상을 확인한 뒤 비교를 실행하세요.', comparisonLoading: '비교 대상을 읽는 중…', comparisonWorking: '비교 중: {stage} ({done}/{total})', comparisonBytes: '바이트', comparisonText: '텍스트', comparisonHash: '지문', comparisonFailed: '비교 실패: {message}', comparisonIdentical: '바이트가 같습니다.', comparisonDifferent: '바이트가 다릅니다.', comparisonMissing: '현재 파일이 없어 비교하지 않았습니다.', comparisonLineEqual: '줄 내용은 같습니다. BOM·줄바꿈 형식 또는 위치가 다릅니다.', comparisonCounts: '왼쪽 → 오른쪽: 추가 {added}줄, 삭제 {removed}줄', comparisonSnapshot: '각 읽기 시점의 스냅샷입니다. 외부 변경을 원자적으로 잠그지 않으며 같은 크기·수정 시각의 후속 변경은 감지되지 않을 수 있습니다.', comparisonReadAt: '읽은 시각', comparisonType: 'MIME 유형', comparisonPresence: '파일 상태', comparisonPresent: '있음', comparisonAbsent: '없음', comparisonUnavailable: '정보 없음', comparisonFormat: 'BOM: {bom} · CRLF {crlf} · LF {lf} · CR {cr} · 마지막 줄바꿈: {final}', comparisonYes: '있음', comparisonNo: '없음', comparisonSize: '텍스트 크기 한도(파일당 512 KiB)를 초과했습니다.', comparisonEncoding: '유효한 UTF-8 텍스트가 아닙니다.', comparisonControl: '텍스트로 표시하지 않는 제어 문자가 있습니다.', comparisonLineCount: '파일당 5,000줄 한도를 초과했습니다.', comparisonLineLength: '한 줄 8,192 UTF-16 코드 단위 한도를 초과했습니다.', comparisonWorkLimit: '줄 차이 계산 한도(2,000,000셀)를 초과했습니다.', comparisonHashLarge: 'SHA-256 미계산: 파일당 16 MiB 한도 초과', comparisonHashUnavailable: 'SHA-256 미계산: Web Crypto를 사용할 수 없습니다.', comparisonHashMissing: 'SHA-256 미계산: 파일 없음', comparisonLegend: '왼쪽 줄 / 오른쪽 줄 · − 삭제 · + 추가 · = 문맥', comparisonGap: '문맥 {count}줄 생략: 왼쪽 {left}, 오른쪽 {right}',
             desc: '두 로컬 폴더를 비교한 뒤 변경 계획을 검토하고 안전하게 동기화합니다.', controlTitle: '동기화 제어', selectSource: '원본 폴더 선택', selectTarget: '대상 폴더 선택', notSelected: '선택되지 않음', languageLabel: '언어', progressLabel: '작업 진행률', workspaceLabel: '폴더 비교 결과', activityLabel: '동기화 기록',
             profileNone: '선택된 동기화 프로필이 없습니다.', profileUnverified: '폴더 쌍 미확인', profileVerified: '폴더 쌍 확인됨', profileLabel: '{source} ⇄ {target}',
-            directionLabel: '동기화 방향', directionBoth: '양방향 (원본 ⇄ 대상)', directionOne: '단방향 (원본 → 대상)', directionReverse: '역방향 (대상 → 원본)', policyLabel: '충돌 해결 정책', policyLatest: '최신 파일 유지', policySource: '원본 우선 덮어쓰기', policySkip: '기존 파일 건너뛰기', policyRename: '이름을 바꿔 두 버전 보존', comparisonLabel: '비교 모드', comparisonQuick: '빠른 비교 (크기 + 수정 시각, 기본값)', comparisonExact: '정확 비교 (바이트 단위, 느림)', excludeLabel: '제외할 하위 폴더명',
+            directionLabel: '동기화 방향', directionBoth: '양방향 (원본 ⇄ 대상)', directionOne: '단방향 (원본 → 대상)', directionReverse: '역방향 (대상 → 원본)', policyLabel: '충돌 해결 정책', policyLatest: '최신 파일 유지', policySource: '원본 우선 덮어쓰기', policySkip: '기존 파일 건너뛰기', policyRename: '이름을 바꿔 두 버전 보존', comparisonLabel: '비교 모드', comparisonQuick: '빠른 비교 (크기 + 수정 시각, 기본값)', comparisonSample: '샘플 비교 (앞·중간·끝 일부 확인, 대용량 권장)', comparisonExact: '정확 비교 (전체 바이트 단위, 느림)', excludeLabel: '제외할 하위 폴더명',
             defaultJson: '기본 JSON', exportJson: 'JSON 백업', importJson: 'JSON 복원', compare: '변경사항 비교', sync: '동기화 실행', abort: '안전하게 중지', waiting: '폴더를 선택해 주세요.', preparing: '준비 중',
             sourceTitle: '원본 폴더', targetTitle: '대상 폴더', showChangedOnly: '변경된 항목만 보기', pathHead: '항목명과 경로', sizeHead: '크기', dateHead: '수정일', stateHead: '상태', logTitle: '실시간 로그', idle: '대기', historyTitle: '동기화 이력', clearHistory: '이력 초기화', timeHead: '실행 시간', directionHead: '방향', processedHead: '처리',
             disclaimer: '중요한 데이터는 동기화 전에 별도로 백업하세요. 브라우저와 운영체제의 파일 권한 또는 예기치 않은 중단으로 인한 손실 가능성이 있습니다.',
@@ -58,7 +61,8 @@
             filenameShortPath: '원본을 보존하고 같은 이름의 복사본을 더 짧은 상위 경로에 두어 비교해 보세요.',
             filenameRenameAdvice: '필요하면 복사본의 이름을 탐색기에서 짧고 유효한 이름으로 변경한 뒤 폴더를 다시 선택하고 비교하세요. 디코딩 미리보기는 유효한 파일명 제안이 아닙니다.',
             downloadDiagnostic: '진단 JSON 다운로드',
-            stageScan: '폴더 검사 중', stageCompareBytes: '파일 내용 비교 중', stageRenameCheck: '이름 변경 후보 확인 중', stageVersionCapture: '버전 보관 중', stageCopy: '파일 복사 중', stageTrash: '휴지통 이동 중', stageRename: '이름 변경 중', stageFinalizing: '저장 마무리 중', stageSyncVerify: '동기화 결과 확인 중', scanProgress: '폴더 검사 중 · {count}개 확인',
+            stageScan: '폴더 검사 중', stageCompareBytes: '파일 내용 비교 중', stageCompareSample: '파일 샘플 비교 중', stageRenameCheck: '이름 변경 후보 확인 중', stageVersionCapture: '버전 보관 중', stageCopy: '파일 복사 중', stageTrash: '휴지통 이동 중', stageRename: '이름 변경 중', stageFinalizing: '저장 마무리 중', stageSyncVerify: '동기화 결과 확인 중', scanProgress: '폴더 검사 중 · {count}개 확인',
+            renameLargeSkipped: '빠른 비교에서는 {limit} 초과 파일 {count}건의 전체 바이트 이름 변경 검증을 건너뛰어 비교 지연을 방지합니다(복사 + .trash로 안전 처리). 대용량 이름 변경 감지는 샘플 비교 또는 정확 비교를 선택하세요.',
             elapsedSuffix: '({seconds}초 경과)',
             stallWarning: '[지연 감지] {stage} ({operation}) 작업이 {seconds}초 이상 응답 대기 중입니다: {path}. 대용량 파일 저장 마무리, 백신 검사, 클라우드 동기화 또는 파일명·경로 길이 제한으로 지연될 수 있습니다.',
             stallStatus: '작업이 {seconds}초 이상 응답 대기 중입니다 ({path}). 실시간 로그와 진단 JSON을 확인하세요.',
@@ -87,7 +91,7 @@
             comparisonTitle: 'Version comparison', comparisonDescription: 'Read-only comparison with the selected version on the left. Sync direction is unchanged.', comparisonTarget: 'Right-hand counterpart', comparisonLeft: 'Left', comparisonRight: 'Right', comparisonChoose: 'Choose a counterpart', comparisonRun: 'Compare', comparisonAgain: 'Compare again', comparisonStop: 'Stop comparison', comparisonStopping: 'Stopping comparison…', comparisonStopped: 'Comparison stopped.', comparisonReady: 'Check the counterpart, then start comparison.', comparisonLoading: 'Reading comparison choices…', comparisonWorking: 'Comparing: {stage} ({done}/{total})', comparisonBytes: 'Bytes', comparisonText: 'Text', comparisonHash: 'Fingerprints', comparisonFailed: 'Comparison failed: {message}', comparisonIdentical: 'Bytes are identical.', comparisonDifferent: 'Bytes are different.', comparisonMissing: 'Current file is missing; not compared.', comparisonLineEqual: 'Line content is equal; BOM or line-ending format/positions differ.', comparisonCounts: 'Left → right: {added} added, {removed} removed', comparisonSnapshot: 'Snapshots at their read times, not an atomic lock. Later edits retaining size and mtime may be undetected.', comparisonReadAt: 'Read time', comparisonType: 'MIME type', comparisonPresence: 'File presence', comparisonPresent: 'Present', comparisonAbsent: 'Missing', comparisonUnavailable: 'Unavailable', comparisonFormat: 'BOM: {bom} · CRLF {crlf} · LF {lf} · CR {cr} · Final newline: {final}', comparisonYes: 'Yes', comparisonNo: 'No', comparisonSize: 'Text exceeds the 512 KiB per-file limit.', comparisonEncoding: 'Not valid UTF-8 text.', comparisonControl: 'Contains control characters not displayed as text.', comparisonLineCount: 'Exceeds 5,000 lines per file.', comparisonLineLength: 'Exceeds 8,192 UTF-16 code units per line.', comparisonWorkLimit: 'Exceeds the 2,000,000-cell line-diff limit.', comparisonHashLarge: 'SHA-256 not computed: exceeds 16 MiB per file', comparisonHashUnavailable: 'SHA-256 not computed: Web Crypto unavailable.', comparisonHashMissing: 'SHA-256 not computed: file missing', comparisonLegend: 'Left line / right line · − removed · + added · = context', comparisonGap: '{count} context lines omitted: left {left}, right {right}',
             desc: 'Compare two local folders, review the change plan, and synchronize them safely.', controlTitle: 'Synchronization controls', selectSource: 'Select source folder', selectTarget: 'Select target folder', notSelected: 'Not selected', languageLabel: 'Language', progressLabel: 'Operation progress', workspaceLabel: 'Folder comparison results', activityLabel: 'Synchronization activity',
             profileNone: 'No synchronization profile is selected.', profileUnverified: 'Folder pair unverified', profileVerified: 'Folder pair verified', profileLabel: '{source} ⇄ {target}',
-            directionLabel: 'Synchronization direction', directionBoth: 'Bidirectional (Source ⇄ Target)', directionOne: 'One-way (Source → Target)', directionReverse: 'Reverse (Target → Source)', policyLabel: 'Conflict policy', policyLatest: 'Keep the latest file', policySource: 'Source wins conflicts', policySkip: 'Skip existing files', policyRename: 'Rename and preserve both versions', comparisonLabel: 'Comparison mode', comparisonQuick: 'Quick comparison (size + modified time, default)', comparisonExact: 'Exact comparison (byte-by-byte, slower)', excludeLabel: 'Excluded directory names',
+            directionLabel: 'Synchronization direction', directionBoth: 'Bidirectional (Source ⇄ Target)', directionOne: 'One-way (Source → Target)', directionReverse: 'Reverse (Target → Source)', policyLabel: 'Conflict policy', policyLatest: 'Keep the latest file', policySource: 'Source wins conflicts', policySkip: 'Skip existing files', policyRename: 'Rename and preserve both versions', comparisonLabel: 'Comparison mode', comparisonQuick: 'Quick comparison (size + modified time, default)', comparisonSample: 'Sample comparison (head/middle/tail chunks, faster for large files)', comparisonExact: 'Exact comparison (full byte-by-byte, slower)', excludeLabel: 'Excluded directory names',
             defaultJson: 'Default JSON', exportJson: 'Back up JSON', importJson: 'Restore JSON', compare: 'Compare changes', sync: 'Run synchronization', abort: 'Stop safely', waiting: 'Select both folders to begin.', preparing: 'Preparing',
             filenameObservations: 'Filename observations — the cause is not confirmed.',
             filenameLong: 'Long name candidate: {name} ({count} UTF-16 units). 240 is an advisory threshold, not a filesystem limit.',
@@ -102,7 +106,8 @@
             filenameShortPath: 'Preserve the original and compare a copy with the same name under a shorter parent path.',
             filenameRenameAdvice: 'If needed, give a copy a short valid name in File Explorer, then reselect the folders and compare again. The decoded preview is not a valid-filename suggestion.',
             downloadDiagnostic: 'Download diagnostic JSON',
-            stageScan: 'Scanning folders', stageCompareBytes: 'Comparing file bytes', stageRenameCheck: 'Checking rename candidates', stageVersionCapture: 'Saving version backup', stageCopy: 'Copying file', stageTrash: 'Moving to trash', stageRename: 'Renaming file', stageFinalizing: 'Finalizing file write', stageSyncVerify: 'Verifying sync results', scanProgress: 'Scanning folders · {count} checked',
+            stageScan: 'Scanning folders', stageCompareBytes: 'Comparing file bytes', stageCompareSample: 'Comparing file samples', stageRenameCheck: 'Checking rename candidates', stageVersionCapture: 'Saving version backup', stageCopy: 'Copying file', stageTrash: 'Moving to trash', stageRename: 'Renaming file', stageFinalizing: 'Finalizing file write', stageSyncVerify: 'Verifying sync results', scanProgress: 'Scanning folders · {count} checked',
+            renameLargeSkipped: 'Quick comparison skipped full-byte rename verification for {count} large file(s) over {limit} to avoid delays (kept as safe copy + .trash). Use Sample or Exact comparison to detect large renames.',
             elapsedSuffix: '({seconds}s elapsed)',
             stallWarning: '[Slow operation] {stage} ({operation}) has been waiting for {seconds}s: {path}. Large file finalization, antivirus scanning, cloud sync, or filename/path limits may be delaying the browser.',
             stallStatus: 'Operation has been waiting for {seconds}s ({path}). Check the live log or download diagnostic JSON.',
@@ -339,7 +344,51 @@
         return true;
     };
 
-    const equalFileBytes = async (sourceFile, targetFile, onProgress = () => {}, isCancelled = () => false, diagnosticContexts = null) => {
+    const sampleRanges = (size) => {
+        if (size <= 0) return [];
+        if (size <= SAMPLE_CHUNK_BYTES * 3) return [[0, size]];
+        const midStart = Math.floor((size - SAMPLE_CHUNK_BYTES) / 2);
+        return [
+            [0, SAMPLE_CHUNK_BYTES],
+            [midStart, midStart + SAMPLE_CHUNK_BYTES],
+            [size - SAMPLE_CHUNK_BYTES, size],
+        ];
+    };
+    const sampleByteBudget = (size) => (size <= SAMPLE_CHUNK_BYTES * 3 ? size : SAMPLE_CHUNK_BYTES * 3) * 2;
+
+    const equalFileSamples = async (sourceFile, targetFile, onProgress = () => {}, isCancelled = () => false, diagnosticContexts = null) => {
+        const read = (file, start, end, index) => diagnosticContexts
+            ? comparisonRead({ ...diagnosticContexts[index], operation: 'arrayBuffer' }, () => file.slice(start, end).arrayBuffer())
+            : file.slice(start, end).arrayBuffer();
+        if (sourceFile.size !== targetFile.size) return false;
+        const totalBytes = sampleByteBudget(sourceFile.size);
+        if (!sourceFile.size) {
+            await Promise.all([read(sourceFile, 0, 0, 0), read(targetFile, 0, 0, 1)]);
+            onProgress(0, 0);
+            return true;
+        }
+        let doneBytes = 0;
+        let lastYield = performance.now();
+        for (const [start, end] of sampleRanges(sourceFile.size)) {
+            if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
+            const [sourceBuffer, targetBuffer] = await Promise.all([
+                read(sourceFile, start, end, 0),
+                read(targetFile, start, end, 1),
+            ]);
+            if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
+            if (!buffersEqual(sourceBuffer, targetBuffer)) return false;
+            doneBytes += (end - start) * 2;
+            onProgress(doneBytes, totalBytes);
+            if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
+                await yieldToMain();
+                lastYield = performance.now();
+                if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
+            }
+        }
+        return true;
+    };
+
+    const equalFileBytes = async (sourceFile, targetFile, onProgress = () => {}, isCancelled = () => false, diagnosticContexts = null, usePrefilter = false) => {
         const read = (file, start, end, index) => diagnosticContexts
             ? comparisonRead({ ...diagnosticContexts[index], operation: 'arrayBuffer' }, () => file.slice(start, end).arrayBuffer())
             : file.slice(start, end).arrayBuffer();
@@ -351,6 +400,25 @@
             return true;
         }
         let lastYield = performance.now();
+        if (usePrefilter && sourceFile.size > CONTENT_CHUNK_BYTES) {
+            let sampleDone = 0;
+            for (const [start, end] of sampleRanges(sourceFile.size)) {
+                if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
+                const [sourceBuffer, targetBuffer] = await Promise.all([
+                    read(sourceFile, start, end, 0),
+                    read(targetFile, start, end, 1),
+                ]);
+                if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
+                if (!buffersEqual(sourceBuffer, targetBuffer)) return false;
+                sampleDone += (end - start) * 2;
+                onProgress(Math.min(sampleDone, totalBytes), totalBytes);
+                if (performance.now() - lastYield >= YIELD_INTERVAL_MS) {
+                    await yieldToMain();
+                    lastYield = performance.now();
+                    if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
+                }
+            }
+        }
         for (let offset = 0; offset < sourceFile.size; offset += CONTENT_CHUNK_BYTES) {
             if (isCancelled()) throw new DOMException('Comparison stopped', 'AbortError');
             const end = Math.min(offset + CONTENT_CHUNK_BYTES, sourceFile.size);
@@ -1581,7 +1649,7 @@
         const cleanConfig = (raw = {}) => ({
             direction: ['bidirectional', 'unidirectional', 'reverse'].includes(raw.direction) ? raw.direction : 'bidirectional',
             conflictPolicy: ['latest', 'source-overwrite', 'skip', 'rename'].includes(raw.conflictPolicy) ? raw.conflictPolicy : raw.conflictPolicy === 'overwrite' ? 'source-overwrite' : 'latest',
-            comparisonMode: raw.comparisonMode === 'exact' ? 'exact' : 'quick',
+            comparisonMode: ['quick', 'sample', 'exact'].includes(raw.comparisonMode) ? raw.comparisonMode : 'quick',
             excludeDirs: normalizeExcludes(raw.excludeDirs || DEFAULT_EXCLUDES),
             lang: raw.lang === 'en' ? 'en' : 'ko',
         });
@@ -2156,7 +2224,7 @@
             }
             return { files, directories };
         };
-        const compareContent = async (source, target, onProgress, isCancelled, stage = 'compare-content', onActivity = () => {}) => {
+        const compareContent = async (source, target, onProgress, isCancelled, stage = 'compare-content', onActivity = () => {}, mode = 'exact') => {
             if (source.size !== target.size) return false;
             const contexts = [source, target].map(file => ({ stage, operation: 'getFile', side: file.side, rootName: file.rootName, path: file.path, fileSize: file.size }));
             onActivity(contexts[0]);
@@ -2169,12 +2237,19 @@
                 || sourceFile.size !== targetFile.size) return false;
             const chunkContexts = contexts.map(context => ({ ...context, operation: 'arrayBuffer' }));
             onActivity(chunkContexts[0]);
-            return equalFileBytes(sourceFile, targetFile, (current, total) => {
+            const comparator = mode === 'sample' ? equalFileSamples : equalFileBytes;
+            return comparator(sourceFile, targetFile, (current, total) => {
                 onActivity(chunkContexts[0]);
                 onProgress?.(current, total);
-            }, isCancelled, chunkContexts);
+            }, isCancelled, chunkContexts, mode === 'exact');
         };
-        const verifyRenameMatches = async (actions, files, isCancelled, onProgress = () => {}, onActivity = () => {}) => {
+        const verifyRenameMatches = async (actions, files, isCancelled, onProgress = () => {}, onActivity = () => {}, options = {}) => {
+            const {
+                comparisonMode = 'quick',
+                maxExactBytes = renameExactMaxBytes,
+                onSkipLarge = () => {},
+            } = options;
+            const bucketMode = comparisonMode === 'sample' ? 'sample' : 'exact';
             const trashes = actions.filter((action) => action.type === 'trash');
             const copies = actions.filter((action) => action.type === 'copy' && action.sourcePath === action.destinationPath);
             const trashBuckets = new Map();
@@ -2196,11 +2271,16 @@
                 copyBuckets.get(key).push({ copyIndex, copy, copyFile });
             }
             let totalBytes = 0;
+            let skippedLargeCount = 0;
             for (const [key, tList] of trashBuckets) {
                 const cList = copyBuckets.get(key);
                 if (!cList) continue;
                 const size = Number(tList[0].trashFile.size);
-                if (size > 0) totalBytes += tList.length * cList.length * size * 2;
+                if (comparisonMode === 'quick' && size > maxExactBytes) continue;
+                if (size > 0) {
+                    const pairBytes = bucketMode === 'sample' ? sampleByteBudget(size) : size * 2;
+                    totalBytes += tList.length * cList.length * pairBytes;
+                }
             }
             let doneBytes = 0;
             let lastYield = performance.now();
@@ -2217,6 +2297,10 @@
                 const cList = copyBuckets.get(key);
                 if (!cList) continue;
                 const size = Number(tList[0].trashFile.size);
+                if (comparisonMode === 'quick' && size > maxExactBytes) {
+                    skippedLargeCount += Math.min(tList.length, cList.length);
+                    continue;
+                }
                 if (size === 0 && (tList.length > 1 || cList.length > 1)) {
                     const liveTrashes = [];
                     for (const item of tList) {
@@ -2239,7 +2323,7 @@
                     if (liveTrashes.length === 1 && liveCopies.length === 1) {
                         const tItem = liveTrashes[0];
                         const cItem = liveCopies[0];
-                        if (await compareContent(tItem.trashFile, cItem.copyFile, () => {}, isCancelled, 'rename-detection', onActivity)) {
+                        if (await compareContent(tItem.trashFile, cItem.copyFile, () => {}, isCancelled, 'rename-detection', onActivity, bucketMode)) {
                             matches.push({ trashIndex: tItem.trashIndex, copyIndex: cItem.copyIndex, key: renameMatchKey(tItem.trash, cItem.copy) });
                         }
                     }
@@ -2248,10 +2332,10 @@
                 for (const tItem of tList) {
                     for (const cItem of cList) {
                         comparisonCheck(isCancelled);
-                        const pairBytes = size * 2;
+                        const pairBytes = bucketMode === 'sample' ? sampleByteBudget(size) : size * 2;
                         const equal = await compareContent(tItem.trashFile, cItem.copyFile, (current) => {
                             onProgress(doneBytes + current, totalBytes, cItem.copyFile.path);
-                        }, isCancelled, 'rename-detection', onActivity);
+                        }, isCancelled, 'rename-detection', onActivity, bucketMode);
                         doneBytes += pairBytes;
                         if (equal) {
                             matches.push({ trashIndex: tItem.trashIndex, copyIndex: cItem.copyIndex, key: renameMatchKey(tItem.trash, cItem.copy) });
@@ -2260,6 +2344,7 @@
                     }
                 }
             }
+            if (skippedLargeCount > 0) onSkipLarge(skippedLargeCount, maxExactBytes);
             const trashCounts = new Map();
             const copyCounts = new Map();
             for (const match of matches) {
@@ -3131,11 +3216,14 @@
                 applyScans(sourceScan, targetScan);
                 if (model.abortRequested) throw new DOMException('Comparison stopped', 'AbortError');
                 const contentEquality = new Map();
-                if (elements.comparison.value === 'exact') {
+                const comparisonMode = elements.comparison.value;
+                if (comparisonMode === 'exact' || comparisonMode === 'sample') {
                     const pairs = [...model.sourceFiles.entries()].filter(([path]) => model.targetFiles.has(path));
+                    const budgetFor = (size) => comparisonMode === 'sample' ? sampleByteBudget(size) : size * 2;
+                    const stageLabel = comparisonMode === 'sample' ? t('stageCompareSample') : t('stageCompareBytes');
                     const totalBytes = pairs.reduce((total, [path, source]) => {
                         const target = model.targetFiles.get(path);
-                        return total + (source.size === target.size ? source.size * 2 : 0);
+                        return total + (source.size === target.size ? budgetFor(source.size) : 0);
                     }, 0);
                     let completedBytes = 0;
                     for (const [path, source] of pairs) {
@@ -3144,15 +3232,17 @@
                         if (source.size !== target.size) contentEquality.set(path, false);
                         else {
                             const equal = await FileAdapter.compareContent(source, target, (current) => {
-                                updateProgress(completedBytes + current, totalBytes, `[${t('stageCompareBytes')}] ${path}`, 'bytes');
-                            }, () => model.abortRequested, 'compare-content', (context) => OperationWatchdog.activity(context));
+                                updateProgress(completedBytes + current, totalBytes, `[${stageLabel}] ${path}`, 'bytes');
+                            }, () => model.abortRequested, 'compare-content', (context) => OperationWatchdog.activity(context), comparisonMode);
                             contentEquality.set(path, equal);
-                            completedBytes += source.size * 2;
+                            completedBytes += budgetFor(source.size);
                         }
                     }
                 }
                 const planOptions = { source: model.sourceFiles, target: model.targetFiles, manifest: model.profile.manifest, sourceDirectories: model.sourceDirectories, targetDirectories: model.targetDirectories, directoryManifest: model.profile.directoryManifest, trustedManifest: model.trustedProfile, direction: elements.direction.value, conflictPolicy: elements.policy.value, contentEquality, stamp: runStamp() };
                 const initialPlan = SyncPlanner.plan(planOptions);
+                let skippedLargeRenames = 0;
+                let skippedLargeLimit = renameExactMaxBytes;
                 const renameMatches = await FileAdapter.verifyRenameMatches(
                     initialPlan.actions,
                     { source: model.sourceFiles, target: model.targetFiles },
@@ -3161,6 +3251,13 @@
                         if (total > 0) updateProgress(current, total, `[${t('stageRenameCheck')}] ${path}`, 'bytes');
                     },
                     (context) => OperationWatchdog.activity(context),
+                    {
+                        comparisonMode,
+                        onSkipLarge: (count, limit) => {
+                            skippedLargeRenames += count;
+                            skippedLargeLimit = limit;
+                        },
+                    },
                 );
                 model.plan = renameMatches.size ? SyncPlanner.plan({ ...planOptions, renameMatches }) : initialPlan;
                 model.comparisonDiagnostic = null;
@@ -3169,6 +3266,7 @@
                 setPhase(model.plan.actions.length ? 'planned' : 'ready');
                 setStatus(t(model.plan.actions.length ? 'compareDone' : 'compareNone', { count: model.plan.actions.length }), model.plan.summary.conflicts ? 'warning' : 'success', model.plan.summary.conflicts ? 'alert' : 'check');
                 addLog(t(model.plan.actions.length ? 'compareDone' : 'compareNone', { count: model.plan.actions.length }));
+                if (skippedLargeRenames > 0) addLog(t('renameLargeSkipped', { count: skippedLargeRenames, limit: formatBytes(skippedLargeLimit) }));
             } catch (error) {
                 model.plan = null;
                 if (error?.name === 'AbortError' && model.abortRequested) {
@@ -4111,6 +4209,7 @@
         connectStoredProfile: (profileId, requestPermission) => Controller.connectStoredProfile(profileId, { requestPermission }),
         executeCurrentPlan: () => Controller.sync(),
         setWatchdogThresholds: (options) => OperationWatchdog.setThresholds(options),
+        setRenameExactMaxBytes: (bytes) => { if (Number.isFinite(bytes) && bytes >= 0) renameExactMaxBytes = bytes; },
         getModel: () => ({ phase: model.phase, versionBusy: model.versionBusy, appOperation: model.appOperation, trustedProfile: model.trustedProfile, profileId: model.profile?.id || null, profileConnectionPending: model.profileConnectionPending, plan: model.plan ? cloneJson({ id: model.plan.id, actions: model.plan.actions, summary: model.plan.summary }) : null }),
     });
 

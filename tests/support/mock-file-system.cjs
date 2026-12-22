@@ -29,6 +29,9 @@ async function installMockFileSystem(page) {
         this.failWrite = Boolean(options.failWrite);
         this.readDelay = Number(options.readDelay ?? 0);
         this.writeDelay = Number(options.writeDelay ?? 0);
+        this.trackReads = Boolean(options.trackReads);
+        this.bytesRead = 0;
+        this.sliceCount = 0;
       }
 
       async getFile() {
@@ -39,7 +42,7 @@ async function installMockFileSystem(page) {
           this.contentAfterRead = null;
           this.lastModified = ++clock;
         }
-        if (this.readDelay || window.__mockFailure?.operation === 'arrayBuffer') {
+        if (this.readDelay || this.trackReads || window.__mockFailure?.operation === 'arrayBuffer') {
           const originalSlice = file.slice.bind(file);
           Object.defineProperty(file, 'slice', {
             value: (...args) => {
@@ -48,8 +51,11 @@ async function installMockFileSystem(page) {
               Object.defineProperty(chunk, 'arrayBuffer', {
                 value: async () => {
                   if (shouldFail('arrayBuffer', this.name)) throw new DOMException('Injected unreadable file bytes', 'NotFoundError');
-                  await new Promise((resolve) => setTimeout(resolve, this.readDelay));
-                  return arrayBuffer();
+                  if (this.readDelay) await new Promise((resolve) => setTimeout(resolve, this.readDelay));
+                  const buffer = await arrayBuffer();
+                  this.bytesRead += buffer.byteLength;
+                  this.sliceCount += 1;
+                  return buffer;
                 },
               });
               return chunk;

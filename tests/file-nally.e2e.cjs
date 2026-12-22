@@ -4850,7 +4850,7 @@ async function main() {
       background: getComputedStyle(document.body).backgroundColor,
       errors: window.__testUnhandledErrors || [],
     }));
-    assert.equal(result.version, 'Beta v0.15.4');
+    assert.equal(result.version, 'Beta v0.15.5');
     assert.equal(result.background, 'rgb(244, 246, 250)');
     assert.deepEqual(result.errors, []);
   });
@@ -7057,6 +7057,133 @@ async function main() {
     }));
     assert.equal(result.removeEntryCalled, false);
     assert.equal(result.content, 'same');
+  });
+
+  add('sample comparison detects tail difference in large file using at most 192 KiB per file', async ({ page }) => {
+    const size = 5 * 1024 * 1024;
+    await page.getByLabel('비교 모드').selectOption('sample');
+    await mountPair(page, {
+      source: { 'large.bin': { contentSize: size, lastModified: 100, trackReads: true } },
+      target: { 'large.bin': { contentSize: size, lastModified: 100, trackReads: true } },
+    });
+    await page.evaluate(() => {
+      const target = window.__mockPair.target.entries.get('large.bin');
+      target.content = target.content.slice(0, -1) + 'y';
+    });
+    await compare(page);
+    const result = await page.evaluate(() => ({
+      conflicts: window.FileNallyTest.getModel().plan.summary.conflicts,
+      srcBytes: window.__mockPair.source.entries.get('large.bin').bytesRead,
+      tgtBytes: window.__mockPair.target.entries.get('large.bin').bytesRead,
+    }));
+    assert.equal(result.conflicts, 1);
+    assert.equal(result.srcBytes <= 192 * 1024, true, `expected <= 192 KiB read, got ${result.srcBytes}`);
+    assert.equal(result.tgtBytes <= 192 * 1024, true, `expected <= 192 KiB read, got ${result.tgtBytes}`);
+  });
+
+  add('sample comparison baselines identical-sample large files and persists mode', async ({ page }) => {
+    const size = 5 * 1024 * 1024;
+    await page.getByLabel('비교 모드').selectOption('sample');
+    await mountPair(page, {
+      source: { 'large.bin': { contentSize: size, lastModified: 200, trackReads: true } },
+      target: { 'large.bin': { contentSize: size, lastModified: 100, trackReads: true } },
+    });
+    await compare(page);
+    const result = await page.evaluate(() => ({
+      actions: window.FileNallyTest.getModel().plan.actions.map((a) => a.type),
+      srcBytes: window.__mockPair.source.entries.get('large.bin').bytesRead,
+      tgtBytes: window.__mockPair.target.entries.get('large.bin').bytesRead,
+      storedMode: JSON.parse(localStorage.getItem('smart_sync_state')).config.comparisonMode,
+      importedMode: window.FileNallyTest.StateStore.importText(JSON.stringify({
+        schemaVersion: 2,
+        config: { comparisonMode: 'sample' },
+      })).config.comparisonMode,
+    }));
+    assert.deepEqual(result.actions, ['baseline']);
+    assert.equal(result.srcBytes <= 192 * 1024, true);
+    assert.equal(result.tgtBytes <= 192 * 1024, true);
+    assert.equal(result.storedMode, 'sample');
+    assert.equal(result.importedMode, 'sample');
+    await page.reload();
+    assert.equal(await page.getByLabel('비교 모드').inputValue(), 'sample');
+  });
+
+  add('exact comparison pre-filter rejects tail diff quickly while catching interior diff', async ({ page }) => {
+    const size = 5 * 1024 * 1024;
+    await selectExactComparison(page);
+    await mountPair(page, {
+      source: { 'tail.bin': { contentSize: size, lastModified: 100, trackReads: true } },
+      target: { 'tail.bin': { contentSize: size, lastModified: 100, trackReads: true } },
+    });
+    await page.evaluate(() => {
+      const target = window.__mockPair.target.entries.get('tail.bin');
+      target.content = target.content.slice(0, -1) + 'z';
+    });
+    await compare(page);
+    const tailResult = await page.evaluate(() => ({
+      conflicts: window.FileNallyTest.getModel().plan.summary.conflicts,
+      srcBytes: window.__mockPair.source.entries.get('tail.bin').bytesRead,
+      tgtBytes: window.__mockPair.target.entries.get('tail.bin').bytesRead,
+    }));
+    assert.equal(tailResult.conflicts, 1);
+    assert.equal(tailResult.srcBytes <= 192 * 1024, true, `expected pre-filter <= 192 KiB, got ${tailResult.srcBytes}`);
+    assert.equal(tailResult.tgtBytes <= 192 * 1024, true, `expected pre-filter <= 192 KiB, got ${tailResult.tgtBytes}`);
+
+    // Now test a difference outside head/middle/tail 64 KiB sample windows (offset 200 KiB).
+    await mountPair(page, {
+      source: { 'inner.bin': { contentSize: size, lastModified: 100, trackReads: true } },
+      target: { 'inner.bin': { contentSize: size, lastModified: 100, trackReads: true } },
+    });
+    await page.evaluate(() => {
+      const target = window.__mockPair.target.entries.get('inner.bin');
+      const offset = 200 * 1024;
+      target.content = target.content.slice(0, offset) + 'q' + target.content.slice(offset + 1);
+    });
+    await compare(page);
+    const innerResult = await page.evaluate(() => ({
+      conflicts: window.FileNallyTest.getModel().plan.summary.conflicts,
+      srcBytes: window.__mockPair.source.entries.get('inner.bin').bytesRead,
+    }));
+    assert.equal(innerResult.conflicts, 1);
+    assert.equal(innerResult.srcBytes > 192 * 1024, true, 'exact mode must run full scan after sample pre-filter matches');
+  });
+
+  add('quick mode skips large rename verification with notice while sample mode detects it', async ({ page }) => {
+    await mountPair(page, {
+      source: { 'movie.bin': { contentSize: 2048, lastModified: 100, trackReads: true } },
+      target: { 'movie.bin': { contentSize: 2048, lastModified: 100, trackReads: true } },
+    });
+    await compare(page);
+    await executeCurrentPlan(page);
+    await page.evaluate(() => {
+      const source = window.__mockPair.source;
+      const originalFile = source.entries.get('movie.bin');
+      source.entries.delete('movie.bin');
+      originalFile.name = 'movie-renamed.bin';
+      source.entries.set('movie-renamed.bin', originalFile);
+      originalFile.bytesRead = 0;
+      window.__mockPair.target.entries.get('movie.bin').bytesRead = 0;
+      window.FileNallyTest.setRenameExactMaxBytes(1024);
+    });
+    await compare(page);
+    const quickResult = await page.evaluate(() => ({
+      actionTypes: window.FileNallyTest.getModel().plan.actions.map((a) => a.type).sort(),
+      srcBytes: window.__mockPair.source.entries.get('movie-renamed.bin').bytesRead,
+      tgtBytes: window.__mockPair.target.entries.get('movie.bin').bytesRead,
+    }));
+    assert.deepEqual(quickResult.actionTypes, ['copy', 'trash']);
+    assert.equal(quickResult.srcBytes, 0);
+    assert.equal(quickResult.tgtBytes, 0);
+    assert.match(await page.locator('#logBox').innerText(), /이름 변경 검증을 건너뛰|skipped full-byte rename verification/i);
+
+    await page.getByLabel('비교 모드').selectOption('sample');
+    await compare(page);
+    const sampleResult = await page.evaluate(() => ({
+      hasRename: window.FileNallyTest.getModel().plan.actions.some((a) => a.type === 'rename' && a.oldPath === 'movie.bin' && a.destinationPath === 'movie-renamed.bin'),
+      srcBytes: window.__mockPair.source.entries.get('movie-renamed.bin').bytesRead,
+    }));
+    assert.equal(sampleResult.hasRename, true);
+    assert.equal(sampleResult.srcBytes > 0, true);
   });
 
   const results = [];
